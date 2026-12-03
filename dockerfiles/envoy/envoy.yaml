@@ -36,6 +36,7 @@ static_resources:
                   prefix: "/rpc/"
                 route:
                   cluster: backend_grpc_service
+                  timeout: 0s
                   max_grpc_timeout: 0s
                   prefix_rewrite: "/"
               - match:

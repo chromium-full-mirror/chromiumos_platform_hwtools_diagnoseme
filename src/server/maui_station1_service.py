@@ -1214,6 +1214,106 @@ class MauiPdcServicer(maui_manufacturing_pb2_grpc.MauiPdcFlashingServicer):
       yield resp
 
 
+HOST_DUT_AUX_LOGS = (
+    "host_dut_stage1_with_charger.log",
+    "host_dut_stage2_sbu_flip.log",
+    "host_dut_stage2_sbu_flip_no_charger.log",
+    "host_dut_stage3_no_charger.log",
+    "host_dut_stage1_no_charger.log",
+    "host_dut_stage2_with_charger.log",
+    "host_dut_stage3_sbu_flip.log",
+)
+
+STATION2_CLEANUP_LOGS = (
+    "host_only_tests.log",
+    "host_replug_test.log",
+    "reset_button_test.log",
+    "bsl_button_test.log",
+    "host_dut_tests.log",
+    "adb_transfer_test.log",
+    "smt_functional_summary.log",
+    "fatp_qt0_summary.log",
+) + HOST_DUT_AUX_LOGS
+
+_VALID_UI_STAGE_STATUSES = frozenset({
+    "PASSED",
+    "FAILED",
+    "BYPASSED",
+    "NOT_RUN",
+    "TIMEOUT",
+})
+
+
+def _classify_log_content(content: str) -> Tuple[str, str]:
+  """Evaluates a non-empty stage log file into (verdict, details)."""
+  content_lower = content.lower()
+  if (
+      "status=bypassed" in content_lower
+      or "bypassed by operator" in content_lower
+      or "overall_dut_status: bypassed" in content_lower
+      or "overall_host_status: bypassed" in content_lower
+  ):
+    return "BYPASSED", "Bypassed by operator"
+  if "bypassed" in content_lower and "all_passed=true" not in content_lower:
+    return "BYPASSED", "Bypassed by operator"
+  if (
+      "all_passed=false" in content_lower
+      or "result: failed" in content_lower
+      or "overall_host_status: failed" in content_lower
+      or "overall_dut_status: failed" in content_lower
+      or "mcu bsl flashing failed" in content_lower
+      or "mcu firmware update failed" in content_lower
+      or "status: failed" in content_lower
+      or "fail (" in content_lower
+  ):
+    return "FAILED", "Stage reported test/command failure"
+  if (
+      "mcu firmware update successful" in content_lower
+      or "completed successfully" in content_lower
+      or "100 %" in content_lower
+      or "all_passed=true" in content_lower
+      or "result: passed" in content_lower
+      or "status: success" in content_lower
+      or "success:" in content_lower
+      or "passed" in content_lower
+  ):
+    return "PASSED", "Completed successfully"
+  if "skipped" in content_lower or "already matched" in content_lower:
+    return "PASSED (SKIPPED)", "Already configured with matching serial (Skipped)"
+  if "failed" in content_lower or "exception" in content_lower:
+    return "FAILED", "Stage reported test/command failure"
+  return "PASSED", "Log recorded"
+
+
+def _merge_ui_stage_statuses(
+    log_statuses: Dict[str, str],
+    ui_statuses: Dict[str, str],
+) -> Dict[str, str]:
+  """Merges UI-reported per-stage statuses into log-derived verdicts.
+
+  Rules per stage key:
+    - FAILED (or TIMEOUT normalized to FAILED) always wins.
+    - BYPASSED overrides PASSED / NOT_RUN / missing, but never overrides FAILED.
+    - PASSED / NOT_RUN is adopted only when the log verdict is missing or NOT_RUN.
+  """
+  merged = dict(log_statuses)
+  for key, raw_value in ui_statuses.items():
+    value = (raw_value or "").strip().upper()
+    if value not in _VALID_UI_STAGE_STATUSES:
+      continue
+    if value == "TIMEOUT":
+      value = "FAILED"
+    current = merged.get(key)
+    if value == "FAILED":
+      merged[key] = "FAILED"
+    elif value == "BYPASSED":
+      if current != "FAILED":
+        merged[key] = "BYPASSED"
+    elif current in (None, "NOT_RUN"):
+      merged[key] = value
+  return merged
+
+
 def analyze_device_manufacturing_logs(
     serial_number: str,
 ) -> Tuple[Dict[str, str], str, List[maui_manufacturing_pb2.MauiLogFileInfo], int]:
@@ -1256,6 +1356,7 @@ def analyze_device_manufacturing_logs(
       ("pdc_fw_flashing", "pdc_flashing.log", "PDC FW Flashing"),
       ("host_only_verification", "host_only_tests.log", "Host-Only Verification"),
       ("host_dut_verification", "host_dut_tests.log", "Host + DUT Verification"),
+      ("adb_transfer_test", "adb_transfer_test.log", "ADB Transfer Reliability"),
   ]
 
   for stage_key, log_name, stage_label in stage_log_mapping:
@@ -1272,32 +1373,11 @@ def analyze_device_manufacturing_logs(
       except Exception:
         pass
 
-    content_lower = content.lower()
-
     if not exists or size == 0:
       verdict = "NOT_RUN"
       details = "Log file not found (stage not executed)"
-    elif "status=bypassed" in content_lower or "bypassed by operator" in content_lower or "overall_dut_status: bypassed" in content_lower or "overall_host_status: bypassed" in content_lower:
-      verdict = "BYPASSED"
-      details = "Bypassed by operator"
-    elif "bypassed" in content_lower and "all_passed=true" not in content_lower:
-      verdict = "BYPASSED"
-      details = "Bypassed by operator"
-    elif "all_passed=false" in content_lower or "result: failed" in content_lower or "overall_host_status: failed" in content_lower or "overall_dut_status: failed" in content_lower or "mcu bsl flashing failed" in content_lower or "mcu firmware update failed" in content_lower or "status: failed" in content_lower:
-      verdict = "FAILED"
-      details = "Stage reported test/command failure"
-    elif "mcu firmware update successful" in content_lower or "completed successfully" in content_lower or "100 %" in content_lower or "all_passed=true" in content_lower or "result: passed" in content_lower or "status: success" in content_lower or "success:" in content_lower or "passed" in content_lower:
-      verdict = "PASSED"
-      details = "Completed successfully"
-    elif "skipped" in content_lower or "already matched" in content_lower:
-      verdict = "PASSED (SKIPPED)"
-      details = "Already configured with matching serial (Skipped)"
-    elif "failed" in content_lower or "exception" in content_lower:
-      verdict = "FAILED"
-      details = "Stage reported test/command failure"
     else:
-      verdict = "PASSED"
-      details = "Log recorded"
+      verdict, details = _classify_log_content(content)
 
     stage_statuses[stage_key] = verdict
     log_file_infos.append(
@@ -1329,23 +1409,60 @@ def analyze_device_manufacturing_logs(
         except Exception:
           pass
 
-  # Check auxiliary subtest logs for Host+DUT Verification
-  if stage_statuses.get("host_dut_verification") != "FAILED":
-    for aux_log in ("host_dut_stage1_with_charger.log", "host_dut_stage2_sbu_flip.log", "host_dut_stage3_no_charger.log", "host_dut_stage1_no_charger.log", "host_dut_stage2_with_charger.log", "host_dut_stage3_sbu_flip.log"):
-      aux_path = os.path.join(dir_path, aux_log)
-      if os.path.exists(aux_path) and os.path.getsize(aux_path) > 0:
-        try:
-          with open(aux_path, "r", encoding="utf-8", errors="ignore") as f:
-            aux_c = f.read().lower()
-          if "all_passed=false" in aux_c or "result: failed" in aux_c or "fail (" in aux_c:
-            stage_statuses["host_dut_verification"] = "FAILED"
-            for info in log_file_infos:
-              if info.log_name == "host_dut_tests.log":
-                info.stage_verdict = "FAILED"
-                info.details = f"DUT subtest failed in {aux_log}"
-            break
-        except Exception:
-          pass
+  # Aggregate per-stage Host+DUT logs into host_dut_verification & log_file_infos
+  dut_stage_infos = []
+  for aux_log in HOST_DUT_AUX_LOGS:
+    aux_path = os.path.join(dir_path, aux_log)
+    if os.path.exists(aux_path) and os.path.getsize(aux_path) > 0:
+      try:
+        with open(aux_path, "r", encoding="utf-8", errors="ignore") as f:
+          aux_c = f.read()
+        aux_verdict, aux_details = _classify_log_content(aux_c)
+        dut_stage_infos.append(
+            maui_manufacturing_pb2.MauiLogFileInfo(
+                log_name=aux_log,
+                file_path=aux_path,
+                file_size_bytes=os.path.getsize(aux_path),
+                is_present=True,
+                stage_verdict=aux_verdict,
+                details=aux_details,
+            )
+        )
+      except Exception:
+        pass
+
+  if dut_stage_infos:
+    dut_verdicts = [info.stage_verdict for info in dut_stage_infos]
+    host_dut_idx = next(
+        (i for i, info in enumerate(log_file_infos) if info.log_name == "host_dut_tests.log"),
+        None,
+    )
+    if stage_statuses.get("host_dut_verification", "NOT_RUN") == "NOT_RUN":
+      if "FAILED" in dut_verdicts:
+        stage_statuses["host_dut_verification"] = "FAILED"
+      elif any("BYPASSED" in v for v in dut_verdicts):
+        stage_statuses["host_dut_verification"] = "BYPASSED"
+      else:
+        stage_statuses["host_dut_verification"] = "PASSED"
+      if host_dut_idx is not None:
+        log_file_infos[host_dut_idx:host_dut_idx + 1] = dut_stage_infos
+      else:
+        log_file_infos.extend(dut_stage_infos)
+      present_count += len(dut_stage_infos)
+    else:
+      if "FAILED" in dut_verdicts:
+        stage_statuses["host_dut_verification"] = "FAILED"
+        failed_log = next(info.log_name for info in dut_stage_infos if info.stage_verdict == "FAILED")
+        if host_dut_idx is not None:
+          log_file_infos[host_dut_idx].stage_verdict = "FAILED"
+          log_file_infos[host_dut_idx].details = f"DUT subtest failed in {failed_log}"
+      elif any("BYPASSED" in v for v in dut_verdicts) and stage_statuses.get("host_dut_verification") != "FAILED":
+        stage_statuses["host_dut_verification"] = "BYPASSED"
+      if host_dut_idx is not None:
+        log_file_infos[host_dut_idx + 1:host_dut_idx + 1] = dut_stage_infos
+      else:
+        log_file_infos.extend(dut_stage_infos)
+      present_count += len(dut_stage_infos)
 
   # Check label_verification.log if present
   lbl_path = os.path.join(dir_path, "label_verification.log")
@@ -1606,15 +1723,22 @@ class MauiDeviceManagementServicer(
     stage_statuses, overall_status, log_infos, present_count = analyze_device_manufacturing_logs(serial_no)
 
     # If label verification was explicitly provided in request, update label_verified status
-    if request.label_verified:
-      stage_statuses["label_verified"] = "PASSED"
-    elif request.scanned_barcode:
-      if request.adb_serial and request.scanned_barcode.upper() == request.adb_serial.upper():
+    if request.scanned_barcode:
+      if request.label_verified:
         stage_statuses["label_verified"] = "PASSED"
-      else:
-        stage_statuses["label_verified"] = stage_statuses.get("label_verified", "BYPASSED")
-    else:
-      stage_statuses["label_verified"] = stage_statuses.get("label_verified", "BYPASSED")
+      elif stage_statuses.get("label_verified", "NOT_RUN") == "NOT_RUN":
+        if request.adb_serial and request.scanned_barcode.upper() == request.adb_serial.upper():
+          stage_statuses["label_verified"] = "PASSED"
+        else:
+          stage_statuses["label_verified"] = "FAILED"
+    elif request.label_verified and "FATP" in (request.station_id or "").upper():
+      stage_statuses["label_verified"] = "PASSED"
+    stage_statuses.setdefault("label_verified", "NOT_RUN")
+
+    # Honor UI-reported stage_statuses (so bypassed/failed UI cards never export PASS
+    # while never downgrading an authoritative log FAILED).
+    if request.stage_statuses:
+      stage_statuses = _merge_ui_stage_statuses(stage_statuses, dict(request.stage_statuses))
 
     # Re-evaluate overall verdict based on available stage_statuses (missing sections acceptable)
     has_failures = any(s == "FAILED" for s in stage_statuses.values())
@@ -1781,6 +1905,21 @@ class MauiDeviceManagementServicer(
           pass
       except Exception as e:
         logging.warning("Could not write to export directory %s: %s", base_dir, e)
+
+    # 4. Clean consumed Station 2/4 functional step logs after archival so a
+    # subsequent retest on the same serial cannot inherit stale FAIL logs.
+    # Step 1 provisioning logs (mcu/ftdi/pdc) and exported archives are preserved.
+    if prefix in ("SMT_FUNCTIONAL", "FATP_TESTS") and os.path.isdir(dir_path):
+      cleanup_names = list(STATION2_CLEANUP_LOGS)
+      if prefix == "FATP_TESTS":
+        cleanup_names.append("label_verification.log")
+      for fname in cleanup_names:
+        fpath = os.path.join(dir_path, fname)
+        if os.path.isfile(fpath):
+          try:
+            os.remove(fpath)
+          except OSError as e:
+            logging.warning("Could not remove exported functional log %s: %s", fpath, e)
 
     tracking_id = f"MES-{base_name}"
     logging.info(

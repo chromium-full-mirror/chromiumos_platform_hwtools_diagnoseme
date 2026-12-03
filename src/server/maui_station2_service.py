@@ -13,6 +13,7 @@ from typing import Dict, List, Optional, Tuple
 import grpc
 import serial
 
+from server import maui_adb_transfer
 from server import maui_common
 from server import util
 from server.generated import maui_manufacturing_pb2
@@ -21,9 +22,81 @@ from server.maui_common import write_device_log
 from server.maui_console_tester import (
     EXPECTED_HOST_GPIOS,
     MauiConsoleTester,
+    PdcInfoTestCase,
+    TEMP_MAX_C,
+    TEMP_MIN_C,
     open_serial_port,
     verify_host_adc_voltages,
 )
+
+H2H_VID_PIDS = frozenset({
+    (0x18D1, 0x506D),
+    (0x18D1, 0x5084),
+    (0x067B, 0x27A1),
+})
+_DUT_USB_LINE_RE = re.compile(r"([0-9a-fA-F]{4}):([0-9a-fA-F]{4})\s+speed=(\d+)")
+SUPERSPEED_MBPS = 5000
+HOST_NO_CHARGER_MAX_MV = 800
+
+FUNCTIONAL_STEP_LOGS = (
+    "host_only_tests.log",
+    "host_replug_test.log",
+    "reset_button_test.log",
+    "bsl_button_test.log",
+    "host_dut_tests.log",
+    "host_dut_stage1_with_charger.log",
+    "host_dut_stage2_sbu_flip.log",
+    "host_dut_stage2_sbu_flip_no_charger.log",
+    "host_dut_stage3_no_charger.log",
+    "host_dut_stage1_no_charger.log",
+    "host_dut_stage2_with_charger.log",
+    "host_dut_stage3_sbu_flip.log",
+    "adb_transfer_test.log",
+    "smt_functional_summary.log",
+    "fatp_qt0_summary.log",
+)
+
+
+def _format_usb_speed(mbps: int) -> str:
+  """Formats a USB link speed in Mbps into a human-readable label."""
+  if mbps >= SUPERSPEED_MBPS:
+    return f"{mbps}M (SuperSpeed)"
+  if mbps >= 480:
+    return f"{mbps}M (High-Speed)"
+  return f"{mbps}M"
+
+
+def _known_serial(value: str) -> str:
+  """Returns stripped serial string, or empty string if blank/UNKNOWN."""
+  cleaned = (value or "").strip()
+  return "" if cleaned.upper() in ("", "UNKNOWN") else cleaned
+
+
+def _fail_adb_result(res: maui_adb_transfer.AdbTransferResult, msg: str) -> None:
+  """Marks an AdbTransferResult as failed with the given error message."""
+  res.success = False
+  res.message = msg
+  res.log.append(f"ERROR: {msg}")
+
+
+def _clear_functional_step_logs(serial_no: str) -> None:
+  """Removes stale Station 2/4 functional step logs before a fresh run.
+
+  Preserves Step 1 provisioning logs (mcu_flashing, ftdi_programming,
+  pdc_flashing) and FATP label_verification.log.
+  """
+  if not serial_no:
+    return
+  dir_path = maui_common.get_device_log_dir(serial_no)
+  if not os.path.isdir(dir_path):
+    return
+  for fname in FUNCTIONAL_STEP_LOGS:
+    fpath = os.path.join(dir_path, fname)
+    if os.path.isfile(fpath):
+      try:
+        os.remove(fpath)
+      except OSError as e:
+        logging.warning("Could not remove stale functional log %s: %s", fpath, e)
 
 
 def is_sbu_flipped(orig: str, curr: str) -> bool:
@@ -149,7 +222,7 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
           hwrev_ok, detected_hwrev, hwrev_raw = tester.read_hwrev(ser=ser)
           temp_ok, temp_c, temp_raw = tester.read_temperature(ser=ser)
           gpios_ok, parsed_gpios, gpio_mismatches, gpios_raw = tester.read_and_verify_gpios(ser=ser)
-          voltages_ok, voltage_mismatches = verify_host_adc_voltages(adc_status)
+          voltages_ok, voltage_mismatches = verify_host_adc_voltages(adc_status, expect_charger=False)
       except Exception as e:
         logging.warning("Console session failed during host replug on %s: %s", port_node, e)
         console_results["MCU Version Check"] = (False, str(e))
@@ -190,7 +263,7 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
     if prev_orientation and not curr_orientation.startswith("Unknown"):
       polarity_inverted = is_host_cc_flipped(prev_orientation, curr_orientation)
     else:
-      polarity_inverted = not curr_orientation.startswith("Unknown")
+      polarity_inverted = False
 
     host_flip_ok = polarity_inverted
     all_passed = (
@@ -206,12 +279,12 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
         and voltages_ok
     )
 
-    if prev_orientation and not polarity_inverted:
+    if not prev_orientation:
+      flip_status_str = f"FAIL (No baseline host orientation from Card 1; cannot verify 180° flip, current: {curr_orientation})"
+    elif not polarity_inverted:
       flip_status_str = f"FAIL (Host cable polarity not inverted: still {curr_orientation}, expected flip from {prev_orientation})"
-    elif polarity_inverted:
-      flip_status_str = f"PASS ({prev_orientation} -> {curr_orientation})" if prev_orientation else f"PASS ({curr_orientation})"
     else:
-      flip_status_str = f"FAIL ({curr_orientation})"
+      flip_status_str = f"PASS ({prev_orientation} -> {curr_orientation})"
 
     status_msg = (
         f"Host 180° Flip: {flip_status_str} | Hub2={hub_usb2_ok}, Hub3={hub_usb3_ok}, "
@@ -228,7 +301,7 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
         f"ALL_PASSED={all_passed}\n{status_msg}\nHost CC1: {cc1_mv} mV, Host CC2: {cc2_mv} mV\n"
         f"Orientation: {curr_orientation}\n"
         f"HWRev: {detected_hwrev} (Expected: 2)\n"
-        f"Temperature: {temp_c:.2f} 'C (Limits: 20-65 'C)\n"
+        f"Temperature: {temp_c:.2f} 'C (Limits: {TEMP_MIN_C:g}-{TEMP_MAX_C:g} 'C)\n"
         f"GPIO Status: {'PASS' if gpios_ok else 'FAIL'}\n"
         f"GPIO Details: {gpio_details}\n"
         f"Voltages: PP5000={pp5000_mv} mV, Host VBUS={host_vbus_mv} mV, CHG VBUS={chg_adc_vbus_mv} mV\n"
@@ -459,6 +532,9 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
 
     logging.info("Running Host-Only Verification for serial %s (port: %s)...", serial_no, dev_port)
 
+    # Clear stale Station 2/4 functional step logs from any earlier run on this unit.
+    _clear_functional_step_logs(serial_no)
+
     # 1. Host USB Enumeration Checks
     hub_usb2_ok, hub_usb3_ok, ftdi_ok, h2h_ok = self._check_host_usb_topology()
 
@@ -469,6 +545,8 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
     port_node = dev_port
     tester = MauiConsoleTester(port_node=port_node, timeout=0.5)
     results = {}
+    pdc_appconfig_ver = "UNKNOWN"
+    pdc_fw_ver = "UNKNOWN"
     pdc_chg = {"success": False, "plug_present": False, "voltage_v": 0.0, "measured_vbus_mv": 0, "raw_output": ""}
     adc_status = {"chg_vbus_mv": 0, "dut_vbus_mv": 0, "sbu1_mv": 0, "sbu2_mv": 0, "bsl_mv": 0, "orientation": "Unknown"}
     hwrev_ok = False
@@ -490,12 +568,15 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
             output = tester.send_command(ser, test.command)
             success, message = test.evaluate(output)
             results[test.name] = (success, message)
+            if isinstance(test, PdcInfoTestCase):
+              pdc_appconfig_ver = test.last_app_config_ver
+              pdc_fw_ver = test.last_fw_ver
           pdc_chg = tester.read_pdc_port_status(port="charger", ser=ser)
           adc_status = tester.read_adc_status(ser=ser)
           hwrev_ok, detected_hwrev, hwrev_raw = tester.read_hwrev(ser=ser)
           temp_ok, temp_c, temp_raw = tester.read_temperature(ser=ser)
           gpios_ok, parsed_gpios, gpio_mismatches, gpios_raw = tester.read_and_verify_gpios(ser=ser)
-          voltages_ok, voltage_mismatches = verify_host_adc_voltages(adc_status)
+          voltages_ok, voltage_mismatches = verify_host_adc_voltages(adc_status, expect_charger=False)
       except Exception as e:
         logging.warning("Console session failed on %s: %s", port_node, e)
         results["SerialConnection"] = (False, str(e))
@@ -510,20 +591,19 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
     chg_v = pdc_chg.get("voltage_v", 0.0)
     chg_mv = pdc_chg.get("measured_vbus_mv", 0)
     chg_contract = pdc_chg.get("contract_type", "None")
-    raw_out = pdc_chg.get("raw_output", "").lower()
 
+    # Phase 1 Host-Only runs WITHOUT a charger connected (vSafe0V <= 800 mV).
+    # Populate pdc_charger_ok=True when the charger port is cleanly disconnected.
     pdc_charger_ok = bool(
-        (chg_adc_vbus_mv >= 4500)
-        or chg_plug
-        or (chg_v >= 4.5)
-        or (chg_mv >= 4500)
-        or (chg_contract not in ("None", "Unknown", ""))
-        or ("plug present: yes" in raw_out)
-        or ("voltage: 20" in raw_out or "voltage: 5" in raw_out or "voltage: 9" in raw_out or "voltage: 15" in raw_out)
-        or ("20.00 v" in raw_out or "20.00v" in raw_out)
+        (0 <= chg_adc_vbus_mv <= HOST_NO_CHARGER_MAX_MV)
+        and (not chg_plug)
+        and (chg_mv <= HOST_NO_CHARGER_MAX_MV)
+        and (chg_contract.lower() in ("none", "unknown", ""))
     )
-    logging.info("PDC Charger Check -> ADC VBUS: %dmV, Plug: %s, Voltage: %.2fV, Measured: %dmV, Contract: %s, OK: %s",
-                 chg_adc_vbus_mv, chg_plug, chg_v, chg_mv, chg_contract, pdc_charger_ok)
+    logging.info(
+        "Phase 1 No-Charger Check -> ADC VBUS: %dmV, Plug: %s, Voltage: %.2fV, Measured: %dmV, Contract: %s, Unplugged OK: %s",
+        chg_adc_vbus_mv, chg_plug, chg_v, chg_mv, chg_contract, pdc_charger_ok,
+    )
 
     host_orientation = adc_status.get("host_orientation", "Unknown")
     cc1_mv = adc_status.get("host_cc1_mv", 0)
@@ -535,7 +615,7 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
     voltage_details = (
         "; ".join(voltage_mismatches)
         if voltage_mismatches
-        else f"PP5000={pp5000_mv}mV, Host={host_vbus_mv}mV, CHG={chg_adc_vbus_mv}mV"
+        else f"PP5000={pp5000_mv}mV, Host={host_vbus_mv}mV, CHG={chg_adc_vbus_mv}mV (No Charger)"
     )
 
     all_passed = (
@@ -559,16 +639,17 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
         f"GPIOs={'PASS' if gpios_ok else 'FAIL (' + gpio_details + ')'}, "
         f"Voltages={'PASS' if voltages_ok else 'FAIL (' + voltage_details + ')'}, "
         f"Host CC={host_orientation}, "
-        f"Charger Port={'PASS (' + str(chg_v or (chg_adc_vbus_mv/1000.0)) + 'V)' if pdc_charger_ok else 'FAIL (No Charger)'}"
+        f"Charger Port={'PASS (No Charger)' if pdc_charger_ok else f'FAIL (Charger Detected: {chg_adc_vbus_mv}mV)'}"
     )
 
     write_device_log(
         serial_no,
         "host_only_tests",
         f"ALL_PASSED={all_passed}\n{summary}\n"
+        f"PDC AppConfig: {pdc_appconfig_ver}, PDC FW: {pdc_fw_ver}\n"
         f"Host Orientation: {host_orientation}\nHost CC1: {cc1_mv} mV, Host CC2: {cc2_mv} mV\n"
         f"HWRev: {detected_hwrev} (Expected: 2)\n"
-        f"Temperature: {temp_c:.2f} 'C (Limits: 20-65 'C)\n"
+        f"Temperature: {temp_c:.2f} 'C (Limits: {TEMP_MIN_C:g}-{TEMP_MAX_C:g} 'C)\n"
         f"GPIO Status: {'PASS' if gpios_ok else 'FAIL'}\n"
         f"GPIO Details: {gpio_details}\n"
         f"Voltages: PP5000={pp5000_mv} mV, Host VBUS={host_vbus_mv} mV, CHG VBUS={chg_adc_vbus_mv} mV\n"
@@ -589,8 +670,8 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
         mcu_version_ok=mcu_version_ok,
         pdc_info_ok=pdc_info_ok,
         mcu_version_str=mcu_version_msg,
-        pdc_appconfig_ver="00000318" if pdc_info_ok else "UNKNOWN",
-        pdc_fw_ver="00000019" if pdc_info_ok else "UNKNOWN",
+        pdc_appconfig_ver=pdc_appconfig_ver,
+        pdc_fw_ver=pdc_fw_ver,
         summary=summary,
         pdc_charger_ok=pdc_charger_ok,
         charger_voltage_v=chg_v,
@@ -720,7 +801,8 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
     except Exception as e:
       logs.append(f"ADB query error/absent: {e}")
 
-    # 2. If ADB is OK, query DUT side USB speed for Prolific/ADB chip (1.5s timeout)
+    # 2. If ADB is OK, query DUT side USB speed for exact Maui H2H VID:PIDs (1.5s timeout)
+    dut_speed: Optional[int] = None
     if adb_ok and target_serial:
       try:
         dut_cmd = (
@@ -736,36 +818,39 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
         dut_out = shell_proc.stdout or ""
         logs.append(f"DUT USB enumeration: {dut_out.strip()}")
 
-        for line in dut_out.splitlines():
-          if "18d1:506d" in line or "18d1:5084" in line or "067b:" in line or "18d1:" in line:
-            m_spd = re.search(r"speed=(\d+)", line)
-            if m_spd:
-              spd_val = int(m_spd.group(1))
-              dut_speed_str = f"{spd_val}M"
-              if spd_val >= 5000:
-                dut_speed_5gbps = True
-                break
-              elif spd_val >= 480:
-                dut_speed_str = "480M (High-Speed)"
-
-        if not dut_speed_5gbps and "5000" in dut_out:
-          dut_speed_5gbps = True
-          dut_speed_str = "5000M (SuperSpeed)"
+        speeds = [
+            int(m.group(3))
+            for m in _DUT_USB_LINE_RE.finditer(dut_out)
+            if (int(m.group(1), 16), int(m.group(2), 16)) in H2H_VID_PIDS
+        ]
+        if speeds:
+          dut_speed = max(speeds)
       except Exception as e:
         logs.append(f"DUT ADB shell query error: {e}")
 
-    # Check Host side speed as well
-    host_speed_5gbps = False
+    # 3. Check Host-side H2H speed (only fallback when DUT-side speed is unreadable)
+    host_speeds: List[int] = []
     for dev in maui_common.scan_usb_devices():
-      if dev.vid in (0x18D1, 0x067B, "18d1", "067b") and dev.pid in (0x506D, 0x5084, 0x27A1, "506d", "5084", "27a1"):
-        if str(dev.speed) == "5000":
-          host_speed_5gbps = True
-          break
+      try:
+        vid = int(dev.vid, 16) if isinstance(dev.vid, str) else int(dev.vid)
+        pid = int(dev.pid, 16) if isinstance(dev.pid, str) else int(dev.pid)
+      except (TypeError, ValueError):
+        continue
+      if (vid, pid) in H2H_VID_PIDS and str(dev.speed).strip().isdigit():
+        host_speeds.append(int(str(dev.speed).strip()))
+    host_speed: Optional[int] = max(host_speeds) if host_speeds else None
 
-    if host_speed_5gbps:
-      dut_speed_5gbps = True
-      if dut_speed_str == "Unknown":
-        dut_speed_str = "5000M (SuperSpeed)"
+    logs.append(
+        f"H2H link speed: DUT side={_format_usb_speed(dut_speed) if dut_speed is not None else 'Unknown'}, "
+        f"Host side={_format_usb_speed(host_speed) if host_speed is not None else 'Unknown'}"
+    )
+
+    if dut_speed is not None:
+      dut_speed_5gbps = dut_speed >= SUPERSPEED_MBPS
+      dut_speed_str = _format_usb_speed(dut_speed)
+    else:
+      dut_speed_5gbps = host_speed is not None and host_speed >= SUPERSPEED_MBPS
+      dut_speed_str = _format_usb_speed(host_speed) if host_speed is not None else "Unknown"
 
     return adb_ok, dut_speed_5gbps, dut_speed_str, "\n".join(logs)
 
@@ -901,14 +986,19 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
 
     # 4. SBU 180° Cable Flip Polarity Verification via 'adc status' (SBU1_DET vs SBU2_DET)
     prev_orientation = getattr(request, "previous_orientation", "") or ""
-    if not prev_orientation and stage in ("stage2_sbu_flip", "stage3_sbu_flip"):
+    if not prev_orientation and stage in ("stage2_sbu_flip", "stage3_sbu_flip", "stage2_sbu_flip_no_charger"):
       dir_path = maui_common.get_device_log_dir(detected_serial)
-      stg1_path = os.path.join(dir_path, "host_dut_stage1_with_charger.log")
-      if os.path.exists(stg1_path):
+      baseline_log = (
+          "host_dut_stage3_no_charger.log"
+          if stage == "stage2_sbu_flip_no_charger"
+          else "host_dut_stage1_with_charger.log"
+      )
+      baseline_path = os.path.join(dir_path, baseline_log)
+      if os.path.exists(baseline_path):
         try:
-          with open(stg1_path, "r", encoding="utf-8") as f:
+          with open(baseline_path, "r", encoding="utf-8") as f:
             c = f.read()
-          m = re.search(r"(?:Orientation|DUT Orientation|SBU Orientation):\s*([^\r\n,|]+)", c, re.IGNORECASE)
+          m = re.search(r"(?:DUT Orientation|SBU Orientation|Orientation):\s*([^\r\n,|]+)", c, re.IGNORECASE)
           if m:
             prev_orientation = m.group(1).strip()
         except Exception:
@@ -917,12 +1007,12 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
     if prev_orientation and not dut_orientation.startswith("Unknown"):
       polarity_inverted = is_sbu_flipped(prev_orientation, dut_orientation)
     else:
-      polarity_inverted = not dut_orientation.startswith("Unknown")
+      polarity_inverted = False
 
     sbu_flip_ok = dut_plug_present and polarity_inverted
 
     # Evaluate stage specific pass/fail criteria
-    # User flow: 1st & 2nd with charger connected (20V contract), 3rd with charger disconnected
+    # Progressive 3-phase flow: Host+DUT no-charger -> 180° DUT flip no-charger -> Host+DUT+Charger 20V PD
     if stage in ("stage1_with_charger",):
       all_passed = charger_connected_ok and dut_20v_contract_ok and h2h_5gbps and serial_matched and ec_uart_ok and gsc_uart_ok
       summary = (
@@ -933,14 +1023,44 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
           f"H2H 5Gbps: {'PASS (' + dut_speed_str + ')' if h2h_5gbps else 'FAIL'} | "
           f"CCD Consoles: EC={'PASS' if ec_uart_ok else 'FAIL'}, GSC={'PASS' if gsc_uart_ok else 'FAIL'}"
       )
+    elif stage == "stage2_sbu_flip_no_charger":
+      all_passed = (
+          sbu_flip_ok
+          and charger_disconnected_ok
+          and h2h_5gbps
+          and serial_matched
+          and ec_uart_ok
+          and gsc_uart_ok
+      )
+      if not prev_orientation:
+        sbu_status_str = (
+            f"FAIL (No baseline SBU orientation from Host+DUT No-Charger; "
+            f"cannot verify 180° flip, current: {dut_orientation})"
+        )
+      elif not dut_plug_present:
+        sbu_status_str = f"FAIL (No DUT plug detected; current: {dut_orientation})"
+      elif not polarity_inverted:
+        sbu_status_str = f"FAIL (Polarity not inverted: still {dut_orientation}, expected flip from {prev_orientation})"
+      else:
+        sbu_status_str = f"PASS ({prev_orientation} -> {dut_orientation})"
+
+      summary = (
+          f"[Stage 2: 180° SBU Flip (No Charger)] SBU Orientation: {sbu_status_str} | "
+          f"Charger Disconnected: {'PASS' if charger_disconnected_ok else 'FAIL (Plug Detected)'} | "
+          f"Serial Match: {'PASS (' + detected_serial + ')' if serial_matched else 'FAIL'} | "
+          f"H2H Re-connect: {'PASS (' + dut_speed_str + ')' if h2h_5gbps else 'FAIL'} | "
+          f"CCD Consoles: EC={'PASS' if ec_uart_ok else 'FAIL'}, GSC={'PASS' if gsc_uart_ok else 'FAIL'}"
+      )
     elif stage in ("stage2_sbu_flip", "stage3_sbu_flip"):
       all_passed = sbu_flip_ok and charger_connected_ok and dut_20v_contract_ok and h2h_5gbps and ec_uart_ok and gsc_uart_ok
-      if prev_orientation and not polarity_inverted:
+      if not prev_orientation:
+        sbu_status_str = f"FAIL (No baseline SBU orientation from Stage 1; cannot verify 180° flip, current: {dut_orientation})"
+      elif not dut_plug_present:
+        sbu_status_str = f"FAIL (No DUT plug detected; current: {dut_orientation})"
+      elif not polarity_inverted:
         sbu_status_str = f"FAIL (Polarity not inverted: still {dut_orientation}, expected flip from {prev_orientation})"
-      elif polarity_inverted:
-        sbu_status_str = f"PASS ({prev_orientation} -> {dut_orientation})" if prev_orientation else f"PASS ({dut_orientation})"
       else:
-        sbu_status_str = f"FAIL ({dut_orientation})"
+        sbu_status_str = f"PASS ({prev_orientation} -> {dut_orientation})"
 
       summary = (
           f"[Stage 2: 180° SBU Flip] SBU Orientation: {sbu_status_str} | "
@@ -953,6 +1073,7 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
       all_passed = charger_disconnected_ok and h2h_5gbps and serial_matched and ec_uart_ok and gsc_uart_ok
       summary = (
           f"[Stage 3: Charger Disconnected] Charger Disconnected: {'PASS' if charger_disconnected_ok else 'FAIL (Plug Detected)'} | "
+          f"DUT Orientation: {dut_orientation} | "
           f"H2H 5Gbps (Battery Sink): {'PASS (' + dut_speed_str + ')' if h2h_5gbps else 'FAIL'} | "
           f"Serial Match: {'PASS (' + detected_serial + ')' if serial_matched else 'FAIL'} | "
           f"CCD Consoles: EC={'PASS' if ec_uart_ok else 'FAIL'}, GSC={'PASS' if gsc_uart_ok else 'FAIL'}"
@@ -997,4 +1118,90 @@ class MauiStation2Servicer(maui_manufacturing_pb2_grpc.MauiStation2FunctionalTes
         charger_disconnected_ok=charger_disconnected_ok,
         charger_connected_ok=charger_connected_ok,
         calculated_power_w=calculated_power_w,
+    )
+
+  def _find_unit_serial(self) -> str:
+    """Finds serial of the connected Maui H2H/ADB or FTDI endpoint."""
+    for dev in maui_common.scan_usb_devices():
+      if (dev.vid, dev.pid) in H2H_VID_PIDS and dev.serial:
+        return dev.serial
+    for dev in maui_common.scan_usb_devices():
+      if dev.vid == self.FTDI_VID and dev.serial:
+        return dev.serial
+    return ""
+
+  def run_adb_transfer_test(
+      self,
+      request: maui_manufacturing_pb2.MauiAdbTransferTestRequest,
+      unused_context: grpc.ServicerContext,
+  ) -> maui_manufacturing_pb2.MauiAdbTransferTestResponse:
+    """Pushes/pulls two random files to the DUT over ADB and verifies their SHA-1."""
+    unit_serial = _known_serial(request.serial_number)
+    adb_serial = _known_serial(request.adb_serial)
+    size_mib = request.size_mb or maui_adb_transfer.get_size_mib()
+    logging.info(
+        "Running ADB transfer test (%s MiB + 1-16 MiB) for %s...",
+        size_mib,
+        unit_serial or adb_serial or "the only ADB device",
+    )
+    if unit_serial and adb_serial and adb_serial.upper() != unit_serial.upper():
+      res = maui_adb_transfer.AdbTransferResult(adb_serial=adb_serial)
+      _fail_adb_result(
+          res,
+          f"ADB serial {adb_serial} is not the unit serial {unit_serial}.",
+      )
+    else:
+      res = maui_adb_transfer.run_adb_transfer_test(
+          preferred_serial=adb_serial or unit_serial,
+          size_mib=size_mib,
+      )
+    if (
+        res.success
+        and unit_serial
+        and res.adb_serial.upper() != unit_serial.upper()
+    ):
+      _fail_adb_result(
+          res,
+          f"Tested ADB device {res.adb_serial} is not the unit "
+          f"{unit_serial}; result discarded.",
+      )
+    serial_no = unit_serial or res.adb_serial or self._find_unit_serial()
+    logging.info("ADB transfer test: %s (%.1f s)", res.message, res.total_s)
+    log_text = "\n".join(res.log)
+    write_device_log(
+        serial_no,
+        "adb_transfer_test",
+        f"ALL_PASSED={res.success}\n"
+        f"RESULT: {'PASSED' if res.success else 'FAILED'}\n"
+        f"{res.message}\n"
+        f"ADB Serial: {res.adb_serial}\n"
+        f"File Size: {res.file_size_bytes} B\n"
+        f"Push: {res.push_s:.2f} s, {res.push_mb_s:.1f} MB/s\n"
+        f"Pull: {res.pull_s:.2f} s, {res.pull_mb_s:.1f} MB/s\n"
+        f"Host SHA-1: {res.host_sha1}\n"
+        f"DUT SHA-1: {res.dut_sha1}\n"
+        f"Pulled SHA-1: {res.pulled_sha1}\n"
+        f"Transfer: {res.transfer_s:.2f} s (deadline {res.deadline_s:g} s)\n"
+        f"H2H USB link: host {res.host_link_mbps} Mb/s, DUT "
+        f"{res.dut_link_mbps} Mb/s\n"
+        f"Total: {res.total_s:.2f} s\n\n{log_text}",
+    )
+    return maui_manufacturing_pb2.MauiAdbTransferTestResponse(
+        success=res.success,
+        message=res.message,
+        adb_serial=res.adb_serial,
+        file_size_bytes=res.file_size_bytes,
+        push_seconds=res.push_s,
+        pull_seconds=res.pull_s,
+        push_mb_per_s=res.push_mb_s,
+        pull_mb_per_s=res.pull_mb_s,
+        host_sha1=res.host_sha1,
+        dut_sha1=res.dut_sha1,
+        pulled_sha1=res.pulled_sha1,
+        total_seconds=res.total_s,
+        log=log_text,
+        transfer_seconds=res.transfer_s,
+        deadline_seconds=res.deadline_s,
+        host_link_mbps=res.host_link_mbps,
+        dut_link_mbps=res.dut_link_mbps,
     )

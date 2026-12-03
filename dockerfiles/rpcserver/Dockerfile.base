@@ -24,7 +24,7 @@ WORKDIR /fetch
 COPY dist/rtunicpg.tar.bz2* dist/r8152-2.21.4.tar.bz2* ./
 
 ####################################################################
-FROM python:3-trixie AS dolostools
+FROM python:3.14-trixie AS dolostools
 
 RUN apt-get update --no-install-recommends \
     && apt-get install -y --no-install-recommends \
@@ -42,7 +42,8 @@ WORKDIR /dolos/tools/dolosbattery
 RUN python3 setup.py bdist_wheel
 
 WORKDIR /
-RUN git clone https://chromium.googlesource.com/chromiumos/platform/hwtools/maui /maui || true
+RUN git clone https://chromium.googlesource.com/chromiumos/platform/hwtools/maui /maui \
+    && git -C /maui checkout 3ab23834f0c4be0a00b11169bbb8e60eb7219af0
 
 ####################################################################
 FROM debian:trixie AS fwupdater-builder
@@ -92,7 +93,7 @@ RUN curl -k -sSL https://rtr.ca/ft232r/ft232r_prog-1.25.tar.gz | tar -xz \
  && make -C ft232r_prog-1.25
 
 #####################################################################
-FROM python:3-trixie
+FROM python:3.14-trixie
 
 RUN apt-get update \
     && apt-get dist-upgrade -yq \

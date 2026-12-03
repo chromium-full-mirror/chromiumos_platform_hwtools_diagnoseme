@@ -73,7 +73,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
 
   get canSaveLogs(): boolean {
     return (
-      this.stage3Passed &&
+      this.adbTransferPassed &&
       !this.deviceConnected &&
       !this.savingLogs &&
       !this.logsSaved
@@ -88,6 +88,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
   private lastBarcodeKeyTime = 0;
   scannedBarcode = '';
   barcodeMatches = false;
+  barcodeStatusValue: 'NOT_RUN' | 'PASSED' | 'FAILED' | 'BYPASSED' = 'NOT_RUN';
   barcodeCheckInProgress = false;
   barcodeCheckFailed = false;
   barcodeMessage = '';
@@ -156,7 +157,25 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
   ledPassed = false;
   ledStatusValue: 'NOT_RUN' | 'PASSED' | 'FAILED' | 'BYPASSED' = 'NOT_RUN';
 
-  // Card 6: Host + DUT + Charger Verification (PD & Data Path)
+  // Card 5: Host + DUT Verification (No Charger / Battery Sink)
+  stage3InProgress = false;
+  stage3Passed = false;
+  stage3StatusValue: 'NOT_RUN' | 'PASSED' | 'FAILED' | 'BYPASSED' = 'NOT_RUN';
+  chargerDisconnected = false;
+  dutNoChargerOrientation = '';
+  stage3H2hLinkSpeed = '';
+  stage3AdbConnected = false;
+  stage3AdbDutSpeed = '';
+  stage3EcUartOk = false;
+  stage3GscUartOk = false;
+
+  // Card 6: 180° DUT Cable Flip Polarity Verification (No Charger)
+  stage2InProgress = false;
+  stage2Passed = false;
+  stage2StatusValue: 'NOT_RUN' | 'PASSED' | 'FAILED' | 'BYPASSED' = 'NOT_RUN';
+  dutOrientation = '';
+
+  // Card 8: Host + DUT + Charger Verification (20V PD & Data Path)
   stage1InProgress = false;
   stage1Passed = false;
   stage1StatusValue: 'NOT_RUN' | 'PASSED' | 'FAILED' | 'BYPASSED' = 'NOT_RUN';
@@ -176,19 +195,21 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
   measuredVbusMv = 0;
   calculatedPowerW = 0;
 
-  // Card 7: 180° DUT Cable Flip Polarity Verification
-  stage2InProgress = false;
-  stage2Passed = false;
-  stage2StatusValue: 'NOT_RUN' | 'PASSED' | 'FAILED' | 'BYPASSED' = 'NOT_RUN';
-  dutOrientation = '';
+  // Card 9: ADB Data Transfer Reliability Test
+  adbTransferInProgress = false;
+  adbTransferPassed = false;
+  adbTransferStatusValue: 'NOT_RUN' | 'PASSED' | 'FAILED' | 'BYPASSED' =
+    'NOT_RUN';
+  adbTransferMessage = '';
+  adbTransferSizeMb = 0;
+  adbTransferPushMbS = 0;
+  adbTransferPullMbS = 0;
+  adbTransferSeconds = 0;
+  adbTransferDeadlineS = 40;
+  adbTransferHostLinkMbps = 0;
+  adbTransferDutLinkMbps = 0;
 
-  // Card 8: Charger Disconnect Verification (No Charger)
-  stage3InProgress = false;
-  stage3Passed = false;
-  stage3StatusValue: 'NOT_RUN' | 'PASSED' | 'FAILED' | 'BYPASSED' = 'NOT_RUN';
-  chargerDisconnected = false;
-
-  // Card 9: Log Saving & Finalization
+  // Card 10: Log Saving & Finalization
   savingLogs = false;
   logsSaved = false;
   logFiles: MauiLogFileInfo[] = [];
@@ -208,8 +229,11 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
   @ViewChild('stage1Status') stage1Status!: TestPassFailButton;
   @ViewChild('stage2Status') stage2Status!: TestPassFailButton;
   @ViewChild('stage3Status') stage3Status!: TestPassFailButton;
+  @ViewChild('adbTransferStatus') adbTransferStatus!: TestPassFailButton;
   @ViewChild('completeStatus') completeStatus!: TestPassFailButton;
 
+  @ViewChild('usbCheckBtn', {read: ElementRef})
+  usbCheckBtn?: ElementRef<HTMLButtonElement>;
   @ViewChild('replugBtn', {read: ElementRef})
   replugBtn?: ElementRef<HTMLButtonElement>;
   @ViewChild('captureResetBtn', {read: ElementRef})
@@ -224,6 +248,8 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
   stage2Btn?: ElementRef<HTMLButtonElement>;
   @ViewChild('stage3Btn', {read: ElementRef})
   stage3Btn?: ElementRef<HTMLButtonElement>;
+  @ViewChild('adbTransferBtn', {read: ElementRef})
+  adbTransferBtn?: ElementRef<HTMLButtonElement>;
   @ViewChild('saveLogsBtn', {read: ElementRef})
   saveLogsBtn?: ElementRef<HTMLButtonElement>;
   @ViewChild('barcodeInput', {read: ElementRef})
@@ -346,10 +372,12 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
           this.barcodeMatches = res.matches;
           this.barcodeMessage = res.message;
           if (res.matches) {
+            this.barcodeStatusValue = 'PASSED';
             this.barcodeStatus?.showPassed();
-            autoAdvanceToCard('func-card-1', this.replugBtn);
+            autoAdvanceToCard('func-card-1', this.usbCheckBtn);
           } else {
             this.barcodeCheckFailed = true;
+            this.barcodeStatusValue = 'FAILED';
             this.barcodeStatus?.showFailed();
             this.dialogService.openFailure(
               'Barcode Serial Mismatch',
@@ -357,10 +385,11 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
               () => this.verifyBarcode(),
               () => {
                 this.barcodeMatches = true;
+                this.barcodeStatusValue = 'BYPASSED';
                 this.barcodeMessage =
                   'Barcode verification bypassed by operator.';
                 this.barcodeStatus?.showBypassed();
-                autoAdvanceToCard('func-card-1', this.replugBtn);
+                autoAdvanceToCard('func-card-1', this.usbCheckBtn);
                 this.cdr.detectChanges();
               },
             );
@@ -370,6 +399,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
         error: err => {
           this.barcodeCheckInProgress = false;
           this.barcodeCheckFailed = true;
+          this.barcodeStatusValue = 'FAILED';
           this.barcodeStatus?.showFailed();
           this.dialogService.openFailure(
             'Barcode Verification Error',
@@ -377,8 +407,9 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
             () => this.verifyBarcode(),
             () => {
               this.barcodeMatches = true;
+              this.barcodeStatusValue = 'BYPASSED';
               this.barcodeStatus?.showBypassed();
-              autoAdvanceToCard('func-card-1', this.replugBtn);
+              autoAdvanceToCard('func-card-1', this.usbCheckBtn);
               this.cdr.detectChanges();
             },
           );
@@ -389,9 +420,10 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
 
   bypassBarcode(): void {
     this.barcodeMatches = true;
+    this.barcodeStatusValue = 'BYPASSED';
     this.barcodeMessage = 'Barcode verification bypassed by operator.';
     this.barcodeStatus?.showBypassed();
-    autoAdvanceToCard('func-card-1', this.replugBtn);
+    autoAdvanceToCard('func-card-1', this.usbCheckBtn);
     this.cdr.detectChanges();
   }
 
@@ -433,7 +465,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
           if (res.allPassed) {
             this.usbStatusValue = 'PASSED';
             this.usbCheckStatus.showPassed();
-            autoAdvanceToCard('func-card-2', this.replugBtn);
+            autoAdvanceToCard('func-card-2', this.readBslBtn);
           } else {
             this.usbStatusValue = 'FAILED';
             this.usbCheckStatus.showFailed();
@@ -445,7 +477,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
                 this.usbCheckPassed = true;
                 this.usbStatusValue = 'BYPASSED';
                 this.usbCheckStatus.showBypassed();
-                autoAdvanceToCard('func-card-2', this.replugBtn);
+                autoAdvanceToCard('func-card-2', this.readBslBtn);
                 this.cdr.detectChanges();
               },
             );
@@ -464,7 +496,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
               this.usbCheckPassed = true;
               this.usbStatusValue = 'BYPASSED';
               this.usbCheckStatus.showBypassed();
-              autoAdvanceToCard('func-card-2', this.replugBtn);
+              autoAdvanceToCard('func-card-2', this.readBslBtn);
               this.cdr.detectChanges();
             },
           );
@@ -477,11 +509,11 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
     this.usbCheckPassed = true;
     this.usbStatusValue = 'BYPASSED';
     this.usbCheckStatus.showBypassed();
-    autoAdvanceToCard('func-card-2', this.replugBtn);
+    autoAdvanceToCard('func-card-2', this.readBslBtn);
     this.cdr.detectChanges();
   }
 
-  // Card 2: Host Cable 180° Flip Test
+  // Card 4: Host Cable 180° Flip Test (No Charger)
   runHostReplug(): void {
     this.replugInProgress = true;
     this.replugStatus.showWorking();
@@ -520,7 +552,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
           if (res.allPassed) {
             this.replugStatusValue = 'PASSED';
             this.replugStatus.showPassed();
-            autoAdvanceToCard('func-card-3', this.captureResetBtn);
+            autoAdvanceToCard('func-card-5', this.stage3Btn);
           } else {
             this.replugStatusValue = 'FAILED';
             this.replugStatus.showFailed();
@@ -532,7 +564,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
                 this.replugPassed = true;
                 this.replugStatusValue = 'BYPASSED';
                 this.replugStatus.showBypassed();
-                autoAdvanceToCard('func-card-3', this.captureResetBtn);
+                autoAdvanceToCard('func-card-5', this.stage3Btn);
                 this.cdr.detectChanges();
               },
             );
@@ -551,7 +583,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
               this.replugPassed = true;
               this.replugStatusValue = 'BYPASSED';
               this.replugStatus.showBypassed();
-              autoAdvanceToCard('func-card-3', this.captureResetBtn);
+              autoAdvanceToCard('func-card-5', this.stage3Btn);
               this.cdr.detectChanges();
             },
           );
@@ -564,7 +596,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
     this.replugPassed = true;
     this.replugStatusValue = 'BYPASSED';
     this.replugStatus.showBypassed();
-    autoAdvanceToCard('func-card-3', this.captureResetBtn);
+    autoAdvanceToCard('func-card-5', this.stage3Btn);
     this.cdr.detectChanges();
   }
 
@@ -645,7 +677,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
           if (res.resetVerified) {
             this.resetStatusValue = 'PASSED';
             this.resetStatus.showPassed();
-            autoAdvanceToCard('func-card-4', this.readBslBtn);
+            autoAdvanceToCard('func-card-4', this.replugBtn);
           } else {
             this.resetStatusValue = 'FAILED';
             this.resetStatus.showFailed();
@@ -658,7 +690,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
                 this.resetPassed = true;
                 this.resetStatusValue = 'BYPASSED';
                 this.resetStatus.showBypassed();
-                autoAdvanceToCard('func-card-4', this.readBslBtn);
+                autoAdvanceToCard('func-card-4', this.replugBtn);
                 this.cdr.detectChanges();
               },
             );
@@ -677,7 +709,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
               this.resetPassed = true;
               this.resetStatusValue = 'BYPASSED';
               this.resetStatus.showBypassed();
-              autoAdvanceToCard('func-card-4', this.readBslBtn);
+              autoAdvanceToCard('func-card-4', this.replugBtn);
               this.cdr.detectChanges();
             },
           );
@@ -690,11 +722,11 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
     this.resetPassed = true;
     this.resetStatusValue = 'BYPASSED';
     this.resetStatus.showBypassed();
-    autoAdvanceToCard('func-card-4', this.readBslBtn);
+    autoAdvanceToCard('func-card-4', this.replugBtn);
     this.cdr.detectChanges();
   }
 
-  // Card 4: BSL Button Test
+  // Card 2: BSL Button Test
   readBslButton(): void {
     this.bslAdcInProgress = true;
     this.bslStatus.showWorking();
@@ -712,7 +744,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
           if (res.success) {
             this.bslStatusValue = 'PASSED';
             this.bslStatus.showPassed();
-            autoAdvanceToCard('func-card-5', this.confirmLedsBtn);
+            autoAdvanceToCard('func-card-3', this.captureResetBtn);
           } else {
             this.bslStatusValue = 'FAILED';
             this.bslStatus.showFailed();
@@ -724,7 +756,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
                 this.bslPassed = true;
                 this.bslStatusValue = 'BYPASSED';
                 this.bslStatus.showBypassed();
-                autoAdvanceToCard('func-card-5', this.confirmLedsBtn);
+                autoAdvanceToCard('func-card-3', this.captureResetBtn);
                 this.cdr.detectChanges();
               },
             );
@@ -743,7 +775,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
               this.bslPassed = true;
               this.bslStatusValue = 'BYPASSED';
               this.bslStatus.showBypassed();
-              autoAdvanceToCard('func-card-5', this.confirmLedsBtn);
+              autoAdvanceToCard('func-card-3', this.captureResetBtn);
               this.cdr.detectChanges();
             },
           );
@@ -756,24 +788,24 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
     this.bslPassed = true;
     this.bslStatusValue = 'BYPASSED';
     this.bslStatus.showBypassed();
-    autoAdvanceToCard('func-card-5', this.confirmLedsBtn);
+    autoAdvanceToCard('func-card-3', this.captureResetBtn);
     this.cdr.detectChanges();
   }
 
-  // Card 5: Visual LED Check
+  // Card 7: Visual LED Check (Charger + DUT connected -> Amber BLINKING on 0.81-7fd0d8d)
   confirmLeds(): void {
     if (this.ledAmberChecked && this.ledGreenChecked) {
       this.ledPassed = true;
       this.ledStatusValue = 'PASSED';
       this.ledStatus.showPassed();
-      autoAdvanceToCard('func-card-6', this.stage1Btn);
+      autoAdvanceToCard('func-card-8', this.stage1Btn);
     } else {
       this.ledPassed = false;
       this.ledStatusValue = 'FAILED';
       this.ledStatus.showFailed();
       this.dialogService.openFailure(
         'LED Verification Incomplete',
-        'Please visually inspect and confirm Amber LED is ON and Green LED is BLINKING at 1 Hz.',
+        'Please plug the PD charger (with Host + DUT connected) and visually confirm Amber LED is BLINKING and Green LED is BLINKING at 1 Hz.',
         () => {},
         () => {
           this.ledAmberChecked = true;
@@ -781,7 +813,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
           this.ledPassed = true;
           this.ledStatusValue = 'BYPASSED';
           this.ledStatus.showBypassed();
-          autoAdvanceToCard('func-card-6', this.stage1Btn);
+          autoAdvanceToCard('func-card-8', this.stage1Btn);
           this.cdr.detectChanges();
         },
       );
@@ -795,11 +827,11 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
     this.ledPassed = true;
     this.ledStatusValue = 'BYPASSED';
     this.ledStatus.showBypassed();
-    autoAdvanceToCard('func-card-6', this.stage1Btn);
+    autoAdvanceToCard('func-card-8', this.stage1Btn);
     this.cdr.detectChanges();
   }
 
-  // Card 6: Host + DUT + Charger Verification
+  // Card 8: Host + DUT + Charger Verification (20V PD & Data Path)
   runStage1(): void {
     this.stage1InProgress = true;
     this.stage1Status.showWorking();
@@ -844,7 +876,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
           if (res.allPassed) {
             this.stage1StatusValue = 'PASSED';
             this.stage1Status.showPassed();
-            autoAdvanceToCard('func-card-7', this.stage2Btn);
+            autoAdvanceToCard('func-card-adb', this.adbTransferBtn);
           } else {
             this.stage1StatusValue = 'FAILED';
             this.stage1Status.showFailed();
@@ -856,7 +888,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
                 this.stage1Passed = true;
                 this.stage1StatusValue = 'BYPASSED';
                 this.stage1Status.showBypassed();
-                autoAdvanceToCard('func-card-7', this.stage2Btn);
+                autoAdvanceToCard('func-card-adb', this.adbTransferBtn);
                 this.cdr.detectChanges();
               },
             );
@@ -875,7 +907,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
               this.stage1Passed = true;
               this.stage1StatusValue = 'BYPASSED';
               this.stage1Status.showBypassed();
-              autoAdvanceToCard('func-card-7', this.stage2Btn);
+              autoAdvanceToCard('func-card-adb', this.adbTransferBtn);
               this.cdr.detectChanges();
             },
           );
@@ -888,11 +920,89 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
     this.stage1Passed = true;
     this.stage1StatusValue = 'BYPASSED';
     this.stage1Status.showBypassed();
-    autoAdvanceToCard('func-card-7', this.stage2Btn);
+    autoAdvanceToCard('func-card-adb', this.adbTransferBtn);
     this.cdr.detectChanges();
   }
 
-  // Card 7: 180° SBU Cable Flip Test
+  // Card 9: ADB Data Transfer Reliability Test
+  runAdbTransfer(): void {
+    this.adbTransferInProgress = true;
+    this.adbTransferStatus.showWorking();
+    this.cdr.detectChanges();
+
+    this.mauiService
+      .runAdbTransferTest(this.serialNumber, this.adbSerial, 0)
+      .subscribe({
+        next: res => {
+          this.adbTransferInProgress = false;
+          this.adbTransferPassed = res.success;
+          this.adbTransferMessage = res.message || '';
+          const totalBytes = Number(res.fileSizeBytes || 0);
+          this.adbTransferSizeMb =
+            totalBytes > 0 ? Math.round(totalBytes / (1024 * 1024)) : 0;
+          this.adbTransferPushMbS = res.pushMbPerS || 0;
+          this.adbTransferPullMbS = res.pullMbPerS || 0;
+          this.adbTransferSeconds = res.transferSeconds || 0;
+          this.adbTransferDeadlineS = res.deadlineSeconds || 40;
+          this.adbTransferHostLinkMbps = res.hostLinkMbps || 0;
+          this.adbTransferDutLinkMbps = res.dutLinkMbps || 0;
+
+          if (res.success) {
+            this.adbTransferStatusValue = 'PASSED';
+            this.adbTransferStatus.showPassed();
+            this.inspectLogs();
+            autoAdvanceToCard('func-card-10', this.saveLogsBtn);
+          } else {
+            this.adbTransferStatusValue = 'FAILED';
+            this.adbTransferStatus.showFailed();
+            this.dialogService.openFailure(
+              'ADB Transfer Reliability Test Failed',
+              res.message || 'ADB transfer reliability verification failed.',
+              () => this.runAdbTransfer(),
+              () => {
+                this.adbTransferPassed = true;
+                this.adbTransferStatusValue = 'BYPASSED';
+                this.adbTransferStatus.showBypassed();
+                this.inspectLogs();
+                autoAdvanceToCard('func-card-10', this.saveLogsBtn);
+                this.cdr.detectChanges();
+              },
+            );
+          }
+          this.cdr.detectChanges();
+        },
+        error: err => {
+          this.adbTransferInProgress = false;
+          this.adbTransferStatusValue = 'FAILED';
+          this.adbTransferStatus.showFailed();
+          this.dialogService.openFailure(
+            'ADB Transfer Test Error',
+            err,
+            () => this.runAdbTransfer(),
+            () => {
+              this.adbTransferPassed = true;
+              this.adbTransferStatusValue = 'BYPASSED';
+              this.adbTransferStatus.showBypassed();
+              this.inspectLogs();
+              autoAdvanceToCard('func-card-10', this.saveLogsBtn);
+              this.cdr.detectChanges();
+            },
+          );
+          this.cdr.detectChanges();
+        },
+      });
+  }
+
+  bypassAdbTransfer(): void {
+    this.adbTransferPassed = true;
+    this.adbTransferStatusValue = 'BYPASSED';
+    this.adbTransferStatus.showBypassed();
+    this.inspectLogs();
+    autoAdvanceToCard('func-card-10', this.saveLogsBtn);
+    this.cdr.detectChanges();
+  }
+
+  // Card 6: 180° SBU Cable Flip Test (No Charger)
   runStage2(): void {
     this.stage2InProgress = true;
     this.stage2Status.showWorking();
@@ -904,8 +1014,8 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
           this.mauiService.runHostDutTests(
             this.serialNumber,
             this.serialNumber,
-            'stage2_sbu_flip',
-            this.stage1Orientation,
+            'stage2_sbu_flip_no_charger',
+            this.dutNoChargerOrientation,
           ),
         ),
       )
@@ -918,7 +1028,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
           if (res.allPassed) {
             this.stage2StatusValue = 'PASSED';
             this.stage2Status.showPassed();
-            autoAdvanceToCard('func-card-8', this.stage3Btn);
+            autoAdvanceToCard('func-card-7', this.confirmLedsBtn);
           } else {
             this.stage2StatusValue = 'FAILED';
             this.stage2Status.showFailed();
@@ -930,7 +1040,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
                 this.stage2Passed = true;
                 this.stage2StatusValue = 'BYPASSED';
                 this.stage2Status.showBypassed();
-                autoAdvanceToCard('func-card-8', this.stage3Btn);
+                autoAdvanceToCard('func-card-7', this.confirmLedsBtn);
                 this.cdr.detectChanges();
               },
             );
@@ -949,7 +1059,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
               this.stage2Passed = true;
               this.stage2StatusValue = 'BYPASSED';
               this.stage2Status.showBypassed();
-              autoAdvanceToCard('func-card-8', this.stage3Btn);
+              autoAdvanceToCard('func-card-7', this.confirmLedsBtn);
               this.cdr.detectChanges();
             },
           );
@@ -962,11 +1072,11 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
     this.stage2Passed = true;
     this.stage2StatusValue = 'BYPASSED';
     this.stage2Status.showBypassed();
-    autoAdvanceToCard('func-card-8', this.stage3Btn);
+    autoAdvanceToCard('func-card-7', this.confirmLedsBtn);
     this.cdr.detectChanges();
   }
 
-  // Card 8: Charger Disconnect Test
+  // Card 5: Host + DUT Verification (No Charger / Battery Sink)
   runStage3(): void {
     this.stage3InProgress = true;
     this.stage3Status.showWorking();
@@ -987,25 +1097,31 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
           this.stage3InProgress = false;
           this.stage3Passed = res.allPassed;
           this.chargerDisconnected = res.chargerDisconnectedOk;
+          this.dutNoChargerOrientation = res.dutOrientation || '';
+          this.stage3H2hLinkSpeed = res.h2hSpeed5gbps
+            ? '5 Gbps (SuperSpeed)'
+            : 'Non-SuperSpeed';
+          this.stage3AdbConnected = res.adbConnected;
+          this.stage3AdbDutSpeed = res.adbDutSpeed || '';
+          this.stage3EcUartOk = res.ecUartOk;
+          this.stage3GscUartOk = res.gscUartOk;
 
           if (res.allPassed) {
             this.stage3StatusValue = 'PASSED';
             this.stage3Status.showPassed();
-            this.inspectLogs();
-            autoAdvanceToCard('func-card-9', this.saveLogsBtn);
+            autoAdvanceToCard('func-card-6', this.stage2Btn);
           } else {
             this.stage3StatusValue = 'FAILED';
             this.stage3Status.showFailed();
             this.dialogService.openFailure(
-              'Charger Disconnect Test Failed',
-              res.summary || 'Charger disconnection check failed.',
+              'Host + DUT (No Charger) Test Failed',
+              res.summary || 'Host+DUT no-charger verification failed.',
               () => this.runStage3(),
               () => {
                 this.stage3Passed = true;
                 this.stage3StatusValue = 'BYPASSED';
                 this.stage3Status.showBypassed();
-                this.inspectLogs();
-                autoAdvanceToCard('func-card-9', this.saveLogsBtn);
+                autoAdvanceToCard('func-card-6', this.stage2Btn);
                 this.cdr.detectChanges();
               },
             );
@@ -1017,15 +1133,14 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
           this.stage3StatusValue = 'FAILED';
           this.stage3Status.showFailed();
           this.dialogService.openFailure(
-            'Charger Disconnect Error',
+            'Host + DUT (No Charger) Error',
             err,
             () => this.runStage3(),
             () => {
               this.stage3Passed = true;
               this.stage3StatusValue = 'BYPASSED';
               this.stage3Status.showBypassed();
-              this.inspectLogs();
-              autoAdvanceToCard('func-card-9', this.saveLogsBtn);
+              autoAdvanceToCard('func-card-6', this.stage2Btn);
               this.cdr.detectChanges();
             },
           );
@@ -1038,8 +1153,7 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
     this.stage3Passed = true;
     this.stage3StatusValue = 'BYPASSED';
     this.stage3Status.showBypassed();
-    this.inspectLogs();
-    autoAdvanceToCard('func-card-9', this.saveLogsBtn);
+    autoAdvanceToCard('func-card-6', this.stage2Btn);
     this.cdr.detectChanges();
   }
 
@@ -1063,7 +1177,31 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
     });
   }
 
-  // Card 9: Save Logs & Export
+  private aggregateStageStatus(
+    statuses: Array<'NOT_RUN' | 'PASSED' | 'FAILED' | 'BYPASSED'>,
+  ): string {
+    if (statuses.includes('FAILED')) {
+      return 'FAILED';
+    }
+    if (statuses.includes('BYPASSED')) {
+      return 'BYPASSED';
+    }
+    if (statuses.every(s => s === 'PASSED')) {
+      return 'PASSED';
+    }
+    return 'NOT_RUN';
+  }
+
+  private handleSaveLogsFailure(err: unknown): void {
+    this.savingLogs = false;
+    this.completeStatus.showFailed();
+    this.cdr.detectChanges();
+    this.dialogService.openFailure('Log Archival Failed', err, () =>
+      this.saveLogs(),
+    );
+  }
+
+  // Card 10: Save Logs & Export
   saveLogs(): void {
     if (this.deviceConnected) {
       this.dialogService.openFailure(
@@ -1080,16 +1218,47 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
     const targetSerial =
       this.lastTestedSerial || this.serialNumber || 'UNKNOWN';
     const phaseTag = this.isFatpMode ? 'FATP_QT0' : 'SMT_FUNCTIONAL';
-    const allPassed =
-      (!this.isFatpMode || this.barcodeMatches) &&
-      this.usbCheckPassed &&
-      this.replugPassed &&
-      this.resetPassed &&
-      this.bslPassed &&
-      this.ledPassed &&
-      this.stage1Passed &&
-      this.stage2Passed &&
-      this.stage3Passed;
+    const cardStatuses: Array<'NOT_RUN' | 'PASSED' | 'FAILED' | 'BYPASSED'> = [
+      ...(this.isFatpMode ? [this.barcodeStatusValue] : []),
+      this.usbStatusValue,
+      this.replugStatusValue,
+      this.resetStatusValue,
+      this.bslStatusValue,
+      this.ledStatusValue,
+      this.stage1StatusValue,
+      this.stage2StatusValue,
+      this.stage3StatusValue,
+      this.adbTransferStatusValue,
+    ];
+    const allPassed = cardStatuses.every(s => s === 'PASSED');
+    const anyFailed = cardStatuses.some(s => s === 'FAILED' || s === 'NOT_RUN');
+    const anyBypassed = cardStatuses.some(s => s === 'BYPASSED');
+    const overallResult = anyFailed
+      ? 'FAIL'
+      : anyBypassed
+        ? 'PASS_WITH_BYPASS'
+        : 'PASS';
+
+    const hostOnlyStatus = this.aggregateStageStatus([
+      this.usbStatusValue,
+      this.replugStatusValue,
+      this.resetStatusValue,
+      this.bslStatusValue,
+    ]);
+    const hostDutStatus = this.aggregateStageStatus([
+      this.stage1StatusValue,
+      this.stage2StatusValue,
+      this.stage3StatusValue,
+    ]);
+    const stageStatuses: {[key: string]: string} = {
+      host_only_verification: hostOnlyStatus,
+      visual_leds: this.ledStatusValue,
+      host_dut_verification: hostDutStatus,
+      adb_transfer_test: this.adbTransferStatusValue,
+    };
+    if (this.isFatpMode) {
+      stageStatuses['label_verified'] = this.barcodeStatusValue;
+    }
 
     const summaryContent =
       `=== Maui ${phaseTag} Verification Summary ===\n` +
@@ -1097,24 +1266,25 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
       `Serial: ${targetSerial}\n` +
       `Mode: ${this.mode}\n` +
       (this.isFatpMode
-        ? `Outer Barcode Scanned: ${this.scannedBarcode}\n`
+        ? `Outer Barcode Scanned: ${this.scannedBarcode} (${this.barcodeStatusValue})\n`
         : '') +
-      `Card 1 (Host USB & Console): ${this.usbStatusValue}\n` +
+      `Card 1 (Host USB & Console, No Charger): ${this.usbStatusValue}\n` +
       `  MCU FW: ${this.mcuVersionStr}, PDC AppConfig: ${this.pdcAppConfigStr}\n` +
       `  HW Revision: ${this.card1Hwrev ?? 'N/A'} (${this.card1HwrevOk ? 'PASS' : 'FAIL'}), Temp: ${this.card1TempC?.toFixed(1) ?? 'N/A'}°C (${this.card1TempOk ? 'PASS' : 'FAIL'})\n` +
       `  GPIO Verification: ${this.card1GpiosOk ? 'PASS' : 'FAIL (' + this.card1GpioDetails + ')'}\n` +
       `  Voltage Verification: ${this.card1VoltagesOk ? 'PASS' : 'FAIL (' + this.card1VoltageDetails + ')'}\n` +
-      `Card 2 (Host 180° Flip): ${this.replugStatusValue} (${this.card1Orientation} -> ${this.card2Orientation})\n` +
+      `Card 2 (BSL Button ADC): ${this.bslStatusValue} (Peak BSL: ${this.peakBslMv} mV)\n` +
+      `Card 3 (RESET Button): ${this.resetStatusValue}\n` +
+      `Card 4 (Host 180° Flip, No Charger): ${this.replugStatusValue} (${this.card1Orientation} -> ${this.card2Orientation})\n` +
       `  HW Revision: ${this.card2Hwrev ?? 'N/A'} (${this.card2HwrevOk ? 'PASS' : 'FAIL'}), Temp: ${this.card2TempC?.toFixed(1) ?? 'N/A'}°C (${this.card2TempOk ? 'PASS' : 'FAIL'})\n` +
       `  GPIO Verification: ${this.card2GpiosOk ? 'PASS' : 'FAIL (' + this.card2GpioDetails + ')'}\n` +
       `  Voltage Verification: ${this.card2VoltagesOk ? 'PASS' : 'FAIL (' + this.card2VoltageDetails + ')'}\n` +
-      `Card 3 (RESET Button): ${this.resetStatusValue}\n` +
-      `Card 4 (BSL Button ADC): ${this.bslStatusValue} (Peak BSL: ${this.peakBslMv} mV)\n` +
-      `Card 5 (Visual LEDs): ${this.ledStatusValue} (Amber=${this.ledAmberChecked}, Green_1Hz=${this.ledGreenChecked})\n` +
-      `Card 6 (Host+DUT+Charger): ${this.stage1StatusValue} (H2H=${this.h2hLinkSpeed}, PD=${this.negotiatedVoltage}V/${this.calculatedPowerW}W, CCD EC/GSC=${this.ecUartOk && this.gscUartOk})\n` +
-      `Card 7 (180° SBU Flip): ${this.stage2StatusValue} (DUT SBU Orientation=${this.dutOrientation})\n` +
-      `Card 8 (Charger Disconnected): ${this.stage3StatusValue} (Disconnected=${this.chargerDisconnected})\n` +
-      `OVERALL RESULT: ${allPassed ? 'PASS' : 'FAIL'}\n`;
+      `Card 5 (Host+DUT No Charger): ${this.stage3StatusValue} (Disconnected=${this.chargerDisconnected}, DUT Orientation=${this.dutNoChargerOrientation})\n` +
+      `Card 6 (180° DUT SBU Flip, No Charger): ${this.stage2StatusValue} (${this.dutNoChargerOrientation} -> ${this.dutOrientation})\n` +
+      `Card 7 (Visual LEDs, Charger + DUT): ${this.ledStatusValue} (Amber_Blinking=${this.ledAmberChecked}, Green_1Hz=${this.ledGreenChecked})\n` +
+      `Card 8 (Host+DUT+Charger 20V PD): ${this.stage1StatusValue} (H2H=${this.h2hLinkSpeed}, PD=${this.negotiatedVoltage}V/${this.calculatedPowerW}W, CCD EC/GSC=${this.ecUartOk && this.gscUartOk})\n` +
+      `Card 9 (ADB Transfer Reliability): ${this.adbTransferStatusValue} (Total=${this.adbTransferSizeMb} MiB, Push=${this.adbTransferPushMbS.toFixed(1)} MB/s, Pull=${this.adbTransferPullMbS.toFixed(1)} MB/s, Time=${this.adbTransferSeconds.toFixed(1)}s/${this.adbTransferDeadlineS}s)\n` +
+      `OVERALL RESULT: ${overallResult}\n`;
 
     const logFileName = this.isFatpMode
       ? 'fatp_qt0_summary'
@@ -1123,7 +1293,13 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
     this.deviceMgmtService
       .saveCardLog(targetSerial, logFileName, summaryContent)
       .subscribe({
-        next: () => {
+        next: saveRes => {
+          if (saveRes && saveRes.success === false) {
+            this.handleSaveLogsFailure(
+              saveRes.message || 'Saving summary log failed.',
+            );
+            return;
+          }
           this.deviceMgmtService
             .submitFinalManufacturingResults(
               targetSerial,
@@ -1132,51 +1308,54 @@ export class MauiFunctionalSuiteComponent implements OnInit, OnDestroy {
               true,
               true,
               true,
-              this.usbCheckPassed && this.replugPassed && this.resetPassed,
-              this.stage1Passed && this.stage2Passed && this.stage3Passed,
-              this.isFatpMode ? this.barcodeMatches : true,
-              undefined,
+              hostOnlyStatus === 'PASSED',
+              hostDutStatus === 'PASSED',
+              this.isFatpMode ? this.barcodeStatusValue === 'PASSED' : false,
+              stageStatuses,
               this.adbSerial,
               this.ftdiSerial,
               this.isFatpMode ? this.scannedBarcode : '',
             )
             .subscribe({
               next: res => {
+                if (res && res.success === false) {
+                  this.handleSaveLogsFailure(
+                    res.message || 'Submitting final results failed.',
+                  );
+                  return;
+                }
                 this.savingLogs = false;
                 this.logsSaved = true;
                 this.finalMesTrackingId = res.mesTrackingId || '';
                 this.finalSummaryPath = res.summaryFilePath || '';
-                this.completeStatus.showPassed();
-                this.inspectLogs();
+                if (allPassed) {
+                  this.completeStatus.showPassed();
+                } else if (overallResult === 'PASS_WITH_BYPASS') {
+                  this.completeStatus.showBypassed();
+                } else {
+                  this.completeStatus.showFailed();
+                }
                 this.cdr.detectChanges();
                 // Auto refresh after 2.5s for next unit
-                timer(2500).subscribe(() => {
-                  window.location.reload();
-                });
+                this.subs.add(
+                  timer(2500).subscribe(() => {
+                    this.reloadPage();
+                  }),
+                );
               },
-              error: () => {
-                this.savingLogs = false;
-                this.logsSaved = true;
-                this.completeStatus.showPassed();
-                this.inspectLogs();
-                this.cdr.detectChanges();
-                timer(2500).subscribe(() => {
-                  window.location.reload();
-                });
+              error: err => {
+                this.handleSaveLogsFailure(err);
               },
             });
         },
-        error: () => {
-          this.savingLogs = false;
-          this.logsSaved = true;
-          this.completeStatus.showPassed();
-          this.inspectLogs();
-          this.cdr.detectChanges();
-          timer(2500).subscribe(() => {
-            window.location.reload();
-          });
+        error: err => {
+          this.handleSaveLogsFailure(err);
         },
       });
+  }
+
+  protected reloadPage(): void {
+    window.location.reload();
   }
 
   formatLogSize(sizeBytes?: string | number): string {

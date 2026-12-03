@@ -26,6 +26,7 @@ cscope.po.out
 coverage.lcov
 **/node_modules
 **/package-lock.json
+!dockerfiles/utilities/package-lock.json
 
 # Ignore tags for those using TAGS
 TAGS

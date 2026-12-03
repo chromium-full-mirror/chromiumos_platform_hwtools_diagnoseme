@@ -6,7 +6,7 @@ ARG BASE_IMAGE=server-base:latest
 FROM ${BASE_IMAGE} AS base
 
 ######################################################################
-FROM python:3-trixie AS serverbuild
+FROM python:3.14-trixie AS serverbuild
 
 RUN apt-get update --no-install-recommends \
     && apt-get install -y --no-install-recommends \

@@ -5,12 +5,13 @@
 import {
   ComponentFixture,
   TestBed,
+  discardPeriodicTasks,
   fakeAsync,
   tick,
 } from '@angular/core/testing';
 import {NoopAnimationsModule} from '@angular/platform-browser/animations';
 import {provideRouter} from '@angular/router';
-import {of} from 'rxjs';
+import {of, throwError} from 'rxjs';
 import {MauiFunctionalSuiteComponent} from './maui-functional-suite';
 import {MauiStation2Service} from '../../services/maui-station2.service';
 import {MauiDeviceMgmtService} from '../../services/maui-device-mgmt.service';
@@ -121,6 +122,27 @@ describe('MauiFunctionalSuiteComponent', () => {
         message: 'Log written',
       }),
     ),
+    runAdbTransferTest: jasmine.createSpy().and.returnValue(
+      of({
+        success: true,
+        message: 'ADB transfer OK: 200 + 205 MiB in 12.0 s',
+        adbSerial: 'MAUI-TEST-001',
+        fileSizeBytes: String(405 * 1024 * 1024),
+        pushSeconds: 5.5,
+        pullSeconds: 6.0,
+        pushMbPerS: 77.2,
+        pullMbPerS: 70.8,
+        hostSha1: 'a',
+        dutSha1: 'a',
+        pulledSha1: 'a',
+        totalSeconds: 13.0,
+        log: 'ok',
+        transferSeconds: 12.0,
+        deadlineSeconds: 40,
+        hostLinkMbps: 5000,
+        dutLinkMbps: 5000,
+      }),
+    ),
   };
 
   const mockDeviceMgmtService = {
@@ -191,6 +213,10 @@ describe('MauiFunctionalSuiteComponent', () => {
 
     fixture = TestBed.createComponent(MauiFunctionalSuiteComponent);
     component = fixture.componentInstance;
+    spyOn(
+      component as unknown as {reloadPage: () => void},
+      'reloadPage',
+    ).and.stub();
     fixture.detectChanges();
   });
 
@@ -231,11 +257,37 @@ describe('MauiFunctionalSuiteComponent', () => {
     expect(component.card2Orientation).toBe('CC2 (60mV / 890mV)');
   }));
 
-  it('should execute full test sequence and save logs', fakeAsync(() => {
+  it('should execute full 3-phase progressive test sequence and save logs', fakeAsync(() => {
+    mockMauiService.runHostDutTests.calls.reset();
+    mockMauiService.runAdbTransferTest.calls.reset();
+    component.serialNumber = 'MAUI-TEST-001';
+    component.adbSerial = 'MAUI-TEST-001';
     component.usbCheckPassed = true;
-    component.replugPassed = true;
-    component.resetPassed = true;
+    component.usbStatusValue = 'PASSED';
     component.bslPassed = true;
+    component.bslStatusValue = 'PASSED';
+    component.resetPassed = true;
+    component.resetStatusValue = 'PASSED';
+    component.replugPassed = true;
+    component.replugStatusValue = 'PASSED';
+
+    // Phase 2: Host+DUT (No Charger) -> DUT 180 deg flip (No Charger)
+    component.runStage3();
+    tick(3000);
+    expect(component.stage3Passed).toBeTrue();
+    expect(component.dutNoChargerOrientation).toBe('SBU1 (Normal)');
+
+    component.runStage2();
+    tick(3000);
+    expect(component.stage2Passed).toBeTrue();
+    expect(mockMauiService.runHostDutTests).toHaveBeenCalledWith(
+      'MAUI-TEST-001',
+      'MAUI-TEST-001',
+      'stage2_sbu_flip_no_charger',
+      'SBU1 (Normal)',
+    );
+
+    // Phase 3: Visual LEDs (Plug PD Charger once) -> Host+DUT+Charger 20V PD
     component.ledAmberChecked = true;
     component.ledGreenChecked = true;
     component.confirmLeds();
@@ -244,20 +296,90 @@ describe('MauiFunctionalSuiteComponent', () => {
     component.runStage1();
     tick(3000);
     expect(component.stage1Passed).toBeTrue();
+    expect(mockMauiService.runHostDutTests).toHaveBeenCalledWith(
+      'MAUI-TEST-001',
+      'MAUI-TEST-001',
+      'stage1_with_charger',
+    );
 
-    component.runStage2();
-    tick(3000);
-    expect(component.stage2Passed).toBeTrue();
+    // Card 9: ADB Data Transfer Reliability Test (200 MiB default)
+    component.runAdbTransfer();
+    expect(mockMauiService.runAdbTransferTest).toHaveBeenCalledWith(
+      'MAUI-TEST-001',
+      'MAUI-TEST-001',
+      0,
+    );
+    expect(component.adbTransferPassed).toBeTrue();
+    expect(component.adbTransferStatusValue).toBe('PASSED');
+    expect(component.adbTransferSizeMb).toBe(405);
 
-    component.runStage3();
-    tick(3000);
-    expect(component.stage3Passed).toBeTrue();
-
+    component.deviceConnected = false;
+    expect(component.canSaveLogs).toBeTrue();
     component.saveLogs();
+    tick(2500);
+    discardPeriodicTasks();
     expect(mockDeviceMgmtService.saveCardLog).toHaveBeenCalled();
     expect(
       mockDeviceMgmtService.submitFinalManufacturingResults,
     ).toHaveBeenCalled();
     expect(component.logsSaved).toBeTrue();
   }));
+
+  it('should pass BYPASSED stageStatuses and never mark PASS when a card is bypassed', () => {
+    mockDeviceMgmtService.saveCardLog.calls.reset();
+    mockDeviceMgmtService.submitFinalManufacturingResults.calls.reset();
+
+    component.usbStatusValue = 'PASSED';
+    component.replugStatusValue = 'PASSED';
+    component.resetStatusValue = 'PASSED';
+    component.bslStatusValue = 'PASSED';
+    component.bypassLeds();
+    component.stage1StatusValue = 'PASSED';
+    component.stage2StatusValue = 'PASSED';
+    component.stage3StatusValue = 'PASSED';
+    component.adbTransferStatusValue = 'PASSED';
+    component.deviceConnected = false;
+
+    component.saveLogs();
+
+    const saveArgs = mockDeviceMgmtService.saveCardLog.calls.mostRecent().args;
+    expect(saveArgs[2]).toContain('OVERALL RESULT: PASS_WITH_BYPASS');
+    const submitArgs =
+      mockDeviceMgmtService.submitFinalManufacturingResults.calls.mostRecent()
+        .args;
+    expect(submitArgs[9]).toEqual(
+      jasmine.objectContaining({
+        visual_leds: 'BYPASSED',
+        adb_transfer_test: 'PASSED',
+      }),
+    );
+  });
+
+  it('should show failure dialog and not set logsSaved on saveCardLog error', () => {
+    mockDialogService.openFailure.calls.reset();
+    mockDeviceMgmtService.saveCardLog.and.returnValue(
+      throwError(() => new Error('disk full')),
+    );
+    component.deviceConnected = false;
+    component.logsSaved = false;
+
+    component.saveLogs();
+
+    expect(component.logsSaved).toBeFalse();
+    expect(component.savingLogs).toBeFalse();
+    expect(mockDialogService.openFailure).toHaveBeenCalledWith(
+      'Log Archival Failed',
+      jasmine.any(Error),
+      jasmine.any(Function),
+    );
+    // Restore default mock
+    mockDeviceMgmtService.saveCardLog.and.returnValue(
+      of({
+        success: true,
+        savedFilePath:
+          '/tmp/MAUI-TEST-001_diagnoseme_logs/smt_functional_summary.log',
+        message: 'Log saved',
+      }),
+    );
+  });
 });

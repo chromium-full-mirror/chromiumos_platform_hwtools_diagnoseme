@@ -61,6 +61,9 @@ service MauiStation2FunctionalTesting {
   // Card B: Host + DUT Verification (5Gbps H2H Link, 20V/100W PD Contract, CCD via servod, SBU Flip)
   rpc run_host_dut_tests(MauiHostDutTestRequest) returns (MauiHostDutTestResponse) {}
 
+  // ADB Data Transfer Reliability Test: push/pull two random files to DUT over H2H, SHA-1 verified
+  rpc run_adb_transfer_test(MauiAdbTransferTestRequest) returns (MauiAdbTransferTestResponse) {}
+
   // Interactive Visual Tests (LEDs)
   rpc run_interactive_test(MauiInteractiveTestRequest) returns (MauiInteractiveTestResponse) {}
 
@@ -257,6 +260,32 @@ message MauiHostDutTestResponse {
   bool charger_disconnected_ok = 20;
   bool charger_connected_ok = 21;
   double calculated_power_w = 22;
+}
+
+message MauiAdbTransferTestRequest {
+  string serial_number = 1;  // Maui serial (log directory)
+  string adb_serial = 2;     // Preferred DUT ADB serial (default: unit serial)
+  uint32 size_mb = 3;        // Size of first random test file in MiB (default: 200); second is 1-16 MiB larger
+}
+
+message MauiAdbTransferTestResponse {
+  bool success = 1;
+  string message = 2;
+  string adb_serial = 3;
+  uint64 file_size_bytes = 4;  // Both files
+  double push_seconds = 5;     // Both pushes
+  double pull_seconds = 6;     // Both pulls
+  double push_mb_per_s = 7;    // MB = 10^6 bytes
+  double pull_mb_per_s = 8;
+  string host_sha1 = 9;        // Per-file SHA-1s separated by ", "
+  string dut_sha1 = 10;
+  string pulled_sha1 = 11;
+  double total_seconds = 12;   // Whole test, including generating the files
+  string log = 13;
+  double transfer_seconds = 14;  // Push + DUT SHA-1 + pull phase
+  double deadline_seconds = 15;  // Limit of transfer_seconds
+  int32 host_link_mbps = 16;     // H2H USB speed on the host side (0: unknown)
+  int32 dut_link_mbps = 17;      // H2H USB speed on the DUT side (0: unknown)
 }
 
 message MauiStation2SetupRequest {

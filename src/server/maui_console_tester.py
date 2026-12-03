@@ -55,10 +55,12 @@ EXPECTED_HOST_GPIOS: Dict[str, int] = {
 
 
 def verify_host_adc_voltages(
-    adc_status: Dict[str, Any]
+    adc_status: Dict[str, Any],
+    expect_charger: bool = True,
 ) -> Tuple[bool, List[str]]:
   """Verifies PP5000 (+-10% from 2500mV), PP5000_USB_HOST_VBUS (+-10% from 2500mV),
-  and PPVAR_USB_CHG_VBUS (+-10% from 5000mV).
+  and PPVAR_USB_CHG_VBUS (4500-5500mV when expect_charger=True, or 0-800mV vSafe0V
+  when expect_charger=False).
   """
   mismatches: List[str] = []
   pp5000 = adc_status.get("pp5000_mv", 0)
@@ -71,10 +73,16 @@ def verify_host_adc_voltages(
     mismatches.append(
         f"PP5000_USB_HOST_VBUS: {host_vbus} mV outside [2250, 2750] mV (2500 mV +-10%)"
     )
-  if not (4500 <= chg_vbus <= 5500):
-    mismatches.append(
-        f"PPVAR_USB_CHG_VBUS: {chg_vbus} mV outside [4500, 5500] mV (5000 mV +-10%)"
-    )
+  if expect_charger:
+    if not (4500 <= chg_vbus <= 5500):
+      mismatches.append(
+          f"PPVAR_USB_CHG_VBUS: {chg_vbus} mV outside [4500, 5500] mV (5000 mV +-10%)"
+      )
+  else:
+    if not (0 <= chg_vbus <= 800):
+      mismatches.append(
+          f"PPVAR_USB_CHG_VBUS: {chg_vbus} mV outside [0, 800] mV (expected no charger / vSafe0V)"
+      )
 
   return len(mismatches) == 0, mismatches
 
@@ -105,6 +113,10 @@ class RegexMatchTestCase(ConsoleTestCase):
     return False, f"Failed: Pattern '{self.pattern.pattern}' not found in output of '{self.command}'"
 
 
+TEMP_MIN_C = 15.0
+TEMP_MAX_C = 65.0
+
+
 class PdcInfoTestCase(ConsoleTestCase):
   """Test case validating PDC info fields (App Config Version & FW Version)."""
 
@@ -112,18 +124,31 @@ class PdcInfoTestCase(ConsoleTestCase):
     super().__init__(name, "pdc info")
     self.expected_app_config_ver = expected_app_config_ver
     self.expected_fw_ver = expected_fw_ver
+    self.last_app_config_ver: str = "UNKNOWN"
+    self.last_fw_ver: str = "UNKNOWN"
 
-  def evaluate(self, output: str) -> Tuple[bool, str]:
+  @staticmethod
+  def parse_pdc_info(output: str) -> Tuple[str, str]:
+    """Parses (app_config_ver, fw_ver) from 'pdc info' output."""
     app_config_match = re.search(r"App Config Version:\s*([0-9a-fA-F]+)", output)
     fw_ver_match = re.search(r"FW Version:\s*([0-9a-fA-F]+)", output)
-
     app_config_ver = app_config_match.group(1) if app_config_match else "UNKNOWN"
     fw_ver = fw_ver_match.group(1) if fw_ver_match else "UNKNOWN"
+    return app_config_ver, fw_ver
+
+  def evaluate(self, output: str) -> Tuple[bool, str]:
+    app_config_ver, fw_ver = self.parse_pdc_info(output)
+    self.last_app_config_ver = app_config_ver
+    self.last_fw_ver = fw_ver
 
     errors = []
-    if self.expected_app_config_ver and app_config_ver.lower() != self.expected_app_config_ver.lower():
+    if app_config_ver == "UNKNOWN":
+      errors.append("AppConfig ver missing in 'pdc info' output")
+    elif self.expected_app_config_ver and app_config_ver.lower() != self.expected_app_config_ver.lower():
       errors.append(f"AppConfig ver mismatch: expected {self.expected_app_config_ver}, got {app_config_ver}")
-    if self.expected_fw_ver and fw_ver.lower() != self.expected_fw_ver.lower():
+    if fw_ver == "UNKNOWN":
+      errors.append("PDC FW ver missing in 'pdc info' output")
+    elif self.expected_fw_ver and fw_ver.lower() != self.expected_fw_ver.lower():
       errors.append(f"PDC FW ver mismatch: expected {self.expected_fw_ver}, got {fw_ver}")
 
     if errors:
@@ -539,7 +564,7 @@ class MauiConsoleTester:
       return False, -1, str(e)
 
   def read_temperature(self, ser: Optional[serial.Serial] = None) -> Tuple[bool, float, str]:
-    """Sends 'temp' to console and verifies temperature is between 20.0 and 65.0 'C.
+    """Sends 'temp' to console and verifies temperature is between 15.0 and 65.0 'C.
 
     Returns:
       Tuple of (is_within_limits, temp_c, raw_output)
@@ -554,7 +579,7 @@ class MauiConsoleTester:
       m = re.search(r"Temperature\s*=\s*([\d.]+)\s*'?C", output, re.IGNORECASE)
       if m:
         temp_c = float(m.group(1))
-        return (20.0 <= temp_c <= 65.0), temp_c, output
+        return (TEMP_MIN_C <= temp_c <= TEMP_MAX_C), temp_c, output
       return False, -1.0, output
     except Exception as e:
       logging.warning("Failed to read temperature on %s: %s", self.port_node, e)

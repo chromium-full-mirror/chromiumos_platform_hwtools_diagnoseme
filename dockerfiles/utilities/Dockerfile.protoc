@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install --no-install-recommends -yq \
 WORKDIR /workspace
 
 COPY dockerfiles/utilities/package*.json .
-RUN npm install
+RUN npm ci --legacy-peer-deps
 
 ENV PATH="$PATH:/workspace/node_modules/.bin"
 
@@ -21,10 +21,14 @@ RUN mkdir -p generated/typescript
 RUN mkdir -p server
 COPY src/common/protos/*.proto server/
 RUN npx protoc --plugin=protoc-gen-ng=$(which protoc-gen-ng) --ng_out=./generated/typescript server/*.proto
+# Guard against protobuf v3 codegen drifting back in: google-protobuf 4.x
+# removed BinaryReader.readPacked* in favor of readPackable*Into.
+RUN ls ./generated/typescript/server/*.pb.ts >/dev/null && \
+    ! grep -En '\breadPacked[A-Z][A-Za-z0-9_]*\s*\(' ./generated/typescript/server/*.pb.ts
 
 ##############################################################################
 
-FROM python:3-trixie AS protogen_python
+FROM python:3.14-trixie AS protogen_python
 
 WORKDIR /workspace
 COPY dockerfiles/utilities/requirements.txt .

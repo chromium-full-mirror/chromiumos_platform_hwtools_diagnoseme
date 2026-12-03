@@ -13,6 +13,7 @@ OUTPUT_DIR="${PROJECT_ROOT}/offline_update_bundle"
 ZIP_OUTPUT=true
 SKIP_DOCKER=false
 SKIP_FW=false
+LOCAL_FW=false
 SKIP_DEB=false
 BUILD_LOCAL=false
 USE_LOCAL=false
@@ -34,6 +35,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --skip-fw)
             SKIP_FW=true
+            shift
+            ;;
+        --local-fw)
+            LOCAL_FW=true
             shift
             ;;
         --skip-deb)
@@ -61,7 +66,8 @@ while [[ $# -gt 0 ]]; do
             echo "  --use-local         Use existing local Docker images without pulling from cloud"
             echo "  --build-local       Rebuild Docker images from local workspace source code first"
             echo "  --skip-docker       Skip saving Docker images"
-            echo "  --skip-fw           Skip downloading Maui firmware from GCS"
+            echo "  --skip-fw           Skip Maui firmware packaging entirely"
+            echo "  --local-fw          Package local dist/firmware/ without overwriting from GCS"
             echo "  --skip-deb          Skip building/copying Debian package"
             echo "  --no-zip            Do not generate a compressed .zip archive"
             echo "  -h, --help          Show this message"
@@ -74,7 +80,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-BUNDLE_DIR="${OUTPUT_DIR}/diagnoseme-update"
+export BUNDLE_DIR="${OUTPUT_DIR}/diagnoseme-update"
 
 echo "=================================================="
 echo " Building DiagnoseMe Offline Update Bundle"
@@ -122,7 +128,19 @@ if [ "$SKIP_DOCKER" = false ]; then
             fi
         fi
 
-        if docker image inspect "${REG_IMG}" > /dev/null 2>&1; then
+        if [ "$BUILD_LOCAL" = true ] || [ "$USE_LOCAL" = true ]; then
+            if docker image inspect "${LOCAL_IMG}" > /dev/null 2>&1; then
+                docker tag "${LOCAL_IMG}" "${REG_IMG}" 2>/dev/null || true
+            elif docker image inspect "${REG_IMG}" > /dev/null 2>&1; then
+                docker tag "${REG_IMG}" "${LOCAL_IMG}" 2>/dev/null || true
+            elif docker image inspect "${IMG}:latest" > /dev/null 2>&1; then
+                docker tag "${IMG}:latest" "${LOCAL_IMG}" 2>/dev/null || true
+                docker tag "${IMG}:latest" "${REG_IMG}" 2>/dev/null || true
+            else
+                echo "ERROR: Docker image '${LOCAL_IMG}' not found locally."
+                exit 1
+            fi
+        elif docker image inspect "${REG_IMG}" > /dev/null 2>&1; then
             docker tag "${REG_IMG}" "${LOCAL_IMG}" 2>/dev/null || true
         elif docker image inspect "${LOCAL_IMG}" > /dev/null 2>&1; then
             docker tag "${LOCAL_IMG}" "${REG_IMG}" 2>/dev/null || true
@@ -144,15 +162,27 @@ else
     echo "[1/4] Skipping Docker image export."
 fi
 
-# 2. Fetch Maui Firmware from GCS
+# 2. Fetch Maui Firmware (local dist/firmware/ and optionally GCS)
 if [ "$SKIP_FW" = false ]; then
-    echo "[2/4] Preparing Maui firmware (copying local / downloading latest stable from GCS)..."
+    echo "[2/4] Preparing Maui firmware (local_fw=${LOCAL_FW})..."
     if [ -d "${PROJECT_ROOT}/dist/firmware/mcu" ]; then
         cp -r "${PROJECT_ROOT}/dist/firmware/mcu/"* "${BUNDLE_DIR}/firmware/mcu/" 2>/dev/null || true
     fi
     if [ -d "${PROJECT_ROOT}/dist/firmware/pdc" ]; then
         cp -r "${PROJECT_ROOT}/dist/firmware/pdc/"* "${BUNDLE_DIR}/firmware/pdc/" 2>/dev/null || true
     fi
+    if [ "$LOCAL_FW" = true ]; then
+        if [ ! -f "${BUNDLE_DIR}/firmware/mcu/zephyr.txt" ]; then
+            echo "ERROR: --local-fw requested but ${BUNDLE_DIR}/firmware/mcu/zephyr.txt is missing."
+            exit 1
+        fi
+        if [ ! -f "${BUNDLE_DIR}/firmware/pdc/v20_0325_100W.bin" ]; then
+            echo "ERROR: --local-fw requested but ${BUNDLE_DIR}/firmware/pdc/v20_0325_100W.bin is missing."
+            exit 1
+        fi
+        rm -f "${BUNDLE_DIR}/firmware/pdc/v20_0325.bin"
+        echo "  Using local firmware only (skipping GCS download)."
+    else
     python3 - <<'EOF'
 import os
 import sys
@@ -222,6 +252,7 @@ def resolve_and_download(comp_dir, tag_suffix, file_ext, dest_dir):
 resolve_and_download("mcu-fw", ".mcufw", ".txt", f"{OUTPUT_DIR}/firmware/mcu")
 resolve_and_download("pdc-fw", ".pdcfw", ".bin", f"{OUTPUT_DIR}/firmware/pdc")
 EOF
+    fi
 else
     echo "[2/4] Skipping Maui firmware download."
 fi
@@ -261,7 +292,7 @@ if [ "$EUID" -ne 0 ]; then
 fi
 
 if command -v diagnoseme-offline-update > /dev/null 2>&1; then
-    diagnoseme-offline-update "$DIR"
+    BUNDLE_DIR="$DIR" diagnoseme-offline-update "$DIR"
 else
     # Fallback if diagnoseme-offline-update is not yet installed
     echo "Installing updated Debian package..."
@@ -272,7 +303,7 @@ else
         fi
     fi
     if command -v diagnoseme-offline-update > /dev/null 2>&1; then
-        diagnoseme-offline-update "$DIR"
+        BUNDLE_DIR="$DIR" diagnoseme-offline-update "$DIR"
     else
         echo "Loading images..."
         for I in "$DIR"/images/*.tar.gz "$DIR"/images/*.tar; do

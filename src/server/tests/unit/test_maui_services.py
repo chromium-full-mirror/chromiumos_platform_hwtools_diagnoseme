@@ -34,7 +34,7 @@ SAMPLE_ADC_OUTPUT = """ADC values:
 [            SBU1_DET] =    0 mV
 [            SBU2_DET] =    0 mV
 [                 BSL] =    0 mV
-[  PPVAR_USB_CHG_VBUS] = 5105 mV
+[  PPVAR_USB_CHG_VBUS] =   12 mV
 [  PPVAR_USB_DUT_VBUS] =    0 mV
 [PP5000_USB_HOST_VBUS] = 2616 mV
 [              PP5000] = 2609 mV
@@ -44,6 +44,19 @@ SAMPLE_ADC_FLIPPED_OUTPUT = """ADC values:
 [        USB_HOST_CC1] =   61 mV
 [        USB_HOST_CC2] =  938 mV
 [         TEMP_SENSOR] =  621 mV
+[            SBU1_DET] =    0 mV
+[            SBU2_DET] =    0 mV
+[                 BSL] =    0 mV
+[  PPVAR_USB_CHG_VBUS] =   15 mV
+[  PPVAR_USB_DUT_VBUS] =    0 mV
+[PP5000_USB_HOST_VBUS] = 2616 mV
+[              PP5000] = 2609 mV
+maui$ """
+
+SAMPLE_ADC_WITH_CHARGER_OUTPUT = """ADC values:
+[        USB_HOST_CC1] =  885 mV
+[        USB_HOST_CC2] =   54 mV
+[         TEMP_SENSOR] =  599 mV
 [            SBU1_DET] =    0 mV
 [            SBU2_DET] =    0 mV
 [                 BSL] =    0 mV
@@ -805,6 +818,15 @@ class TestMauiConsoleTester(unittest.TestCase):
     passed, msg = tc.evaluate(sample_output)
     self.assertTrue(passed)
     self.assertIn("00000318", msg)
+    self.assertEqual(tc.last_app_config_ver, "00000318")
+    self.assertEqual(tc.last_fw_ver, "00000019")
+
+    # Missing AppConfig/FW (UNKNOWN) must fail rather than falsely passing.
+    passed_unk, msg_unk = tc.evaluate("Error: I2C read failed\n")
+    self.assertFalse(passed_unk)
+    self.assertEqual(tc.last_app_config_ver, "UNKNOWN")
+    self.assertEqual(tc.last_fw_ver, "UNKNOWN")
+    self.assertIn("missing", msg_unk)
 
 
 class TestMauiStation2Servicer(unittest.TestCase):
@@ -834,7 +856,7 @@ class TestMauiStation2Servicer(unittest.TestCase):
       mock_send.side_effect = [
           "Maui version 0.47-f010696\r\nmaui$ ",
           "App Config Version: 00000318\r\nFW Version: 00000019\r\nmaui$ ",
-          "Plug Present: Yes\r\nVoltage: 5.0 V\r\nMeasured VBUS: 5.0 V (5105 mV)\r\nmaui$ ",
+          "Plug Present: No\r\nActive Contract: None\r\nMeasured VBUS: 0.0 V (12 mV)\r\nmaui$ ",
           SAMPLE_ADC_OUTPUT,
           SAMPLE_HWREV_OUTPUT,
           SAMPLE_TEMP_OUTPUT,
@@ -859,7 +881,7 @@ class TestMauiStation2Servicer(unittest.TestCase):
       self.assertTrue(resp.voltages_ok)
       self.assertEqual(resp.pp5000_mv, 2609)
       self.assertEqual(resp.host_vbus_mv, 2616)
-      self.assertEqual(resp.chg_vbus_mv, 5105)
+      self.assertEqual(resp.chg_vbus_mv, 12)
 
   @mock.patch("os.path.exists", return_value=True)
   @mock.patch("server.maui_station2_service.open_serial_port")
@@ -1355,6 +1377,9 @@ maui$ """
       self.assertAlmostEqual(temp_c, 43.26)
     with mock.patch.object(MauiConsoleTester, "send_command", return_value="Temperature = 15.0 'C\r\nmaui$ "):
       ok, temp_c, _ = tester.read_temperature(ser=mock_ser)
+      self.assertTrue(ok)
+    with mock.patch.object(MauiConsoleTester, "send_command", return_value="Temperature = 14.9 'C\r\nmaui$ "):
+      ok, temp_c, _ = tester.read_temperature(ser=mock_ser)
       self.assertFalse(ok)
     with mock.patch.object(MauiConsoleTester, "send_command", return_value="Temperature = 70.0 'C\r\nmaui$ "):
       ok, temp_c, _ = tester.read_temperature(ser=mock_ser)
@@ -1392,6 +1417,303 @@ maui$ """
     ok, mismatches = verify_host_adc_voltages(adc_bad_chg)
     self.assertFalse(ok)
     self.assertIn("PPVAR_USB_CHG_VBUS: 4200 mV outside", mismatches[0])
+
+    # No-charger mode (Phase 1): vSafe0V [0, 800] mV
+    adc_no_chg_ok = {"pp5000_mv": 2500, "host_vbus_mv": 2500, "chg_vbus_mv": 15}
+    ok, mismatches = verify_host_adc_voltages(adc_no_chg_ok, expect_charger=False)
+    self.assertTrue(ok)
+    self.assertEqual(len(mismatches), 0)
+
+    adc_no_chg_bad = {"pp5000_mv": 2500, "host_vbus_mv": 2500, "chg_vbus_mv": 5100}
+    ok, mismatches = verify_host_adc_voltages(adc_no_chg_bad, expect_charger=False)
+    self.assertFalse(ok)
+    self.assertIn("expected no charger", mismatches[0])
+
+  @mock.patch("os.path.exists", return_value=True)
+  @mock.patch("server.maui_station2_service.open_serial_port")
+  @mock.patch("server.maui_common.write_device_log")
+  @mock.patch(
+      "server.maui_common.scan_usb_devices",
+      return_value=[
+          UsbDeviceInfo(sys_path="/sys/bus/usb/devices/1", vid=0x0BDA, pid=0x5411),
+          UsbDeviceInfo(sys_path="/sys/bus/usb/devices/2", vid=0x0BDA, pid=0x0411),
+          UsbDeviceInfo(sys_path="/sys/bus/usb/devices/3", vid=0x0403, pid=0x6002),
+          UsbDeviceInfo(sys_path="/sys/bus/usb/devices/4", vid=0x18D1, pid=0x506D),
+      ],
+  )
+  def test_run_host_only_fails_if_charger_connected(self, mock_scan, mock_log, mock_serial, mock_exists):
+    mock_ser_instance = mock.MagicMock()
+    mock_serial.return_value.__enter__.return_value = mock_ser_instance
+    with mock.patch.object(MauiConsoleTester, "send_command") as mock_send:
+      mock_send.side_effect = [
+          "Maui version 0.81-7fd0d8d\r\nmaui$ ",
+          "App Config Version: 00000318\r\nFW Version: 00000019\r\nmaui$ ",
+          "Plug Present: Yes\r\nVoltage: 5.0 V\r\nMeasured VBUS: 5.0 V (5105 mV)\r\nmaui$ ",
+          SAMPLE_ADC_WITH_CHARGER_OUTPUT,
+          SAMPLE_HWREV_OUTPUT,
+          SAMPLE_TEMP_OUTPUT,
+          SAMPLE_GPIO_OUTPUT,
+      ]
+      req = maui_manufacturing_pb2.MauiHostOnlyTestRequest(
+          serial_number="TEST_CHG_PRESENT",
+          device_port="/dev/ttyUSB0",
+      )
+      resp = self.servicer.run_host_only_tests(req, self.context)
+      self.assertFalse(resp.all_passed)
+      self.assertFalse(resp.voltages_ok)
+      self.assertFalse(resp.pdc_charger_ok)
+
+  @mock.patch("os.path.exists", return_value=True)
+  @mock.patch("server.maui_station2_service.open_serial_port")
+  @mock.patch("server.maui_common.write_device_log")
+  def test_run_host_dut_stage2_sbu_flip_no_charger(self, mock_log, mock_serial, mock_exists):
+    mock_ser_instance = mock.MagicMock()
+    mock_serial.return_value.__enter__.return_value = mock_ser_instance
+    with tempfile.TemporaryDirectory() as tmpdir, \
+         mock.patch("server.maui_common.get_device_log_dir", return_value=tmpdir), \
+         mock.patch(
+             "server.maui_common.scan_usb_devices",
+             return_value=[
+                 UsbDeviceInfo(
+                     sys_path="/sys/bus/usb/devices/1-1",
+                     vid=0x18D1,
+                     pid=0x506D,
+                     serial="TEST_MAUI_SERIAL_001",
+                     speed="5000",
+                 )
+             ],
+         ), \
+         mock.patch.object(
+             self.servicer,
+             "_find_ccd_serial_nodes",
+             return_value={"ap": "/dev/ttyUSB1", "ec": "/dev/ttyUSB2", "gsc": "/dev/ttyUSB3"},
+         ), \
+         mock.patch.object(MauiConsoleTester, "query_ccd_console", return_value=(True, "v1.0")):
+      # First run stage3_no_charger to persist baseline DUT Orientation: SBU1
+      req_base = maui_manufacturing_pb2.MauiHostDutTestRequest(
+          serial_number="TEST_MAUI_SERIAL_001",
+          expected_serial="TEST_MAUI_SERIAL_001",
+          stage="stage3_no_charger",
+      )
+      with mock.patch.object(MauiConsoleTester, "send_command") as mock_send:
+        mock_send.side_effect = [
+            "Plug Present: Yes\r\nVoltage: 5.0 V\r\nMeasured VBUS: 4.807 V (4807 mV)\r\nmaui$ ",
+            "Plug Present: No\r\nActive Contract: None\r\nMeasured VBUS: 4.331 V (4331 mV)\r\nmaui$ ",
+            "[ SBU1_DET] = 3299 mV\r\n[ SBU2_DET] = 0 mV\r\n[ PPVAR_USB_CHG_VBUS] = 4331 mV\r\n[ PPVAR_USB_DUT_VBUS] = 4797 mV\r\nmaui$ ",
+        ]
+        resp_base = self.servicer.run_host_dut_tests(req_base, self.context)
+        self.assertTrue(resp_base.all_passed)
+        self.assertIn("DUT Orientation: SBU1", resp_base.summary)
+
+      # Now run stage2_sbu_flip_no_charger with SBU2 (reading baseline from disk log)
+      req_flip = maui_manufacturing_pb2.MauiHostDutTestRequest(
+          serial_number="TEST_MAUI_SERIAL_001",
+          expected_serial="TEST_MAUI_SERIAL_001",
+          stage="stage2_sbu_flip_no_charger",
+      )
+      with mock.patch.object(MauiConsoleTester, "send_command") as mock_send:
+        mock_send.side_effect = [
+            "Plug Present: Yes\r\nVoltage: 5.0 V\r\nMeasured VBUS: 4.807 V (4807 mV)\r\nmaui$ ",
+            "Plug Present: No\r\nActive Contract: None\r\nMeasured VBUS: 4.331 V (4331 mV)\r\nmaui$ ",
+            "[ SBU1_DET] = 0 mV\r\n[ SBU2_DET] = 3299 mV\r\n[ PPVAR_USB_CHG_VBUS] = 4331 mV\r\n[ PPVAR_USB_DUT_VBUS] = 4797 mV\r\nmaui$ ",
+        ]
+        resp_flip = self.servicer.run_host_dut_tests(req_flip, self.context)
+        self.assertTrue(resp_flip.all_passed)
+        self.assertTrue(resp_flip.sbu_flip_ok)
+        self.assertTrue(resp_flip.charger_disconnected_ok)
+        self.assertIn("PASS (SBU1", resp_flip.summary)
+
+      # Unflipped (still SBU1) must FAIL
+      with mock.patch.object(MauiConsoleTester, "send_command") as mock_send:
+        mock_send.side_effect = [
+            "Plug Present: Yes\r\nVoltage: 5.0 V\r\nMeasured VBUS: 4.807 V (4807 mV)\r\nmaui$ ",
+            "Plug Present: No\r\nActive Contract: None\r\nMeasured VBUS: 4.331 V (4331 mV)\r\nmaui$ ",
+            "[ SBU1_DET] = 3299 mV\r\n[ SBU2_DET] = 0 mV\r\n[ PPVAR_USB_CHG_VBUS] = 4331 mV\r\n[ PPVAR_USB_DUT_VBUS] = 4797 mV\r\nmaui$ ",
+        ]
+        resp_same = self.servicer.run_host_dut_tests(req_flip, self.context)
+        self.assertFalse(resp_same.all_passed)
+        self.assertFalse(resp_same.sbu_flip_ok)
+
+  def test_analyze_host_dut_staged_logs_aggregates_verdict(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      with mock.patch("server.maui_station1_service.get_device_log_dir", return_value=tmpdir):
+        with open(os.path.join(tmpdir, "host_dut_stage3_no_charger.log"), "w", encoding="utf-8") as f:
+          f.write("ALL_PASSED=True\n[Stage 3: Charger Disconnected] PASS\n")
+        with open(os.path.join(tmpdir, "host_dut_stage2_sbu_flip_no_charger.log"), "w", encoding="utf-8") as f:
+          f.write("ALL_PASSED=True\n[Stage 2: 180 SBU Flip] PASS\n")
+        with open(os.path.join(tmpdir, "host_dut_stage1_with_charger.log"), "w", encoding="utf-8") as f:
+          f.write("ALL_PASSED=True\n[Stage 1: With Charger] PASS\n")
+
+        statuses, overall, infos, count = analyze_device_manufacturing_logs("TEST_STAGED_001")
+        self.assertEqual(statuses["host_dut_verification"], "PASSED")
+        self.assertEqual(overall, "PASS")
+        self.assertEqual(count, 3)
+        info_names = [i.log_name for i in infos]
+        self.assertNotIn("host_dut_tests.log", info_names)
+        self.assertIn("host_dut_stage1_with_charger.log", info_names)
+        self.assertIn("host_dut_stage2_sbu_flip_no_charger.log", info_names)
+        self.assertIn("host_dut_stage3_no_charger.log", info_names)
+
+        # Adding a failing adb_transfer_test.log must fail overall verdict
+        with open(os.path.join(tmpdir, "adb_transfer_test.log"), "w", encoding="utf-8") as f:
+          f.write("ALL_PASSED=False\nRESULT: FAILED\nSHA-1 mismatch\n")
+        statuses2, overall2, infos2, _ = analyze_device_manufacturing_logs("TEST_STAGED_001")
+        self.assertEqual(statuses2["adb_transfer_test"], "FAILED")
+        self.assertEqual(overall2, "FAIL")
+        self.assertIn("adb_transfer_test.log", [i.log_name for i in infos2])
+
+  def test_submit_final_honors_ui_bypass_without_overriding_log_fail_and_cleans_logs(self):
+    mgmt = MauiDeviceManagementServicer()
+    with tempfile.TemporaryDirectory() as tmpdir:
+      with mock.patch("server.maui_station1_service.get_device_log_dir", return_value=tmpdir):
+        # Step 1 log preserved; functional logs cleaned after export
+        with open(os.path.join(tmpdir, "mcu_flashing.log"), "w", encoding="utf-8") as f:
+          f.write("INFO: MCU firmware update successful.\n")
+        with open(os.path.join(tmpdir, "host_only_tests.log"), "w", encoding="utf-8") as f:
+          f.write("ALL_PASSED=True\n")
+        req_bypass = maui_manufacturing_pb2.MauiFinalSubmissionRequest(
+            serial_number="TEST_BYPASS_001",
+            operator_id="OP",
+            station_id="STATION_SMT_FUNCTIONAL",
+            stage_statuses={"visual_leds": "BYPASSED", "host_only_verification": "PASSED"},
+        )
+        resp = mgmt.submit_final_manufacturing_results(req_bypass, self.context)
+        with open(resp.summary_file_path, "r", encoding="utf-8") as f:
+          data = json.load(f)
+        self.assertEqual(data["overall_status"], "PASS_WITH_BYPASS")
+        self.assertEqual(data["stage_statuses"]["visual_leds"], "BYPASSED")
+        # Functional log cleaned, Step 1 log preserved
+        self.assertFalse(os.path.exists(os.path.join(tmpdir, "host_only_tests.log")))
+        self.assertTrue(os.path.exists(os.path.join(tmpdir, "mcu_flashing.log")))
+
+        # Log FAILED must not be downgraded by UI BYPASSED or PASSED
+        with open(os.path.join(tmpdir, "host_only_tests.log"), "w", encoding="utf-8") as f:
+          f.write("ALL_PASSED=False\nRESULT: FAILED\n")
+        req_fail = maui_manufacturing_pb2.MauiFinalSubmissionRequest(
+            serial_number="TEST_BYPASS_001",
+            operator_id="OP",
+            station_id="STATION_SMT_FUNCTIONAL",
+            stage_statuses={"host_only_verification": "BYPASSED"},
+        )
+        resp_fail = mgmt.submit_final_manufacturing_results(req_fail, self.context)
+        with open(resp_fail.summary_file_path, "r", encoding="utf-8") as f:
+          data_fail = json.load(f)
+        self.assertEqual(data_fail["overall_status"], "FAIL")
+        self.assertEqual(data_fail["stage_statuses"]["host_only_verification"], "FAILED")
+
+  @mock.patch("os.path.exists", return_value=True)
+  @mock.patch("server.maui_station2_service.open_serial_port")
+  @mock.patch("server.maui_common.write_device_log")
+  @mock.patch(
+      "server.maui_common.scan_usb_devices",
+      return_value=[
+          UsbDeviceInfo(sys_path="/sys/bus/usb/devices/1", vid=0x0BDA, pid=0x5411),
+          UsbDeviceInfo(sys_path="/sys/bus/usb/devices/2", vid=0x0BDA, pid=0x0411),
+          UsbDeviceInfo(sys_path="/sys/bus/usb/devices/3", vid=0x0403, pid=0x6002),
+          UsbDeviceInfo(sys_path="/sys/bus/usb/devices/4", vid=0x18D1, pid=0x506D),
+      ],
+  )
+  def test_host_only_returns_parsed_pdc_versions_and_clears_stale_logs(
+      self, mock_scan, mock_log, mock_serial, mock_exists
+  ):
+    mock_ser_instance = mock.MagicMock()
+    mock_serial.return_value.__enter__.return_value = mock_ser_instance
+    with tempfile.TemporaryDirectory() as tmpdir:
+      stale_bsl = os.path.join(tmpdir, "bsl_button_test.log")
+      step1_mcu = os.path.join(tmpdir, "mcu_flashing.log")
+      label_log = os.path.join(tmpdir, "label_verification.log")
+      for p in (stale_bsl, step1_mcu, label_log):
+        with open(p, "w", encoding="utf-8") as f:
+          f.write("ALL_PASSED=False\n")
+      with mock.patch("server.maui_common.get_device_log_dir", return_value=tmpdir), \
+           mock.patch.object(MauiConsoleTester, "send_command") as mock_send:
+        mock_send.side_effect = [
+            "Maui version 0.81-7fd0d8d\r\nmaui$ ",
+            "App Config Version: 0000042A\r\nFW Version: 0000002B\r\nmaui$ ",
+            "Plug Present: No\r\nActive Contract: None\r\nMeasured VBUS: 0.0 V (12 mV)\r\nmaui$ ",
+            SAMPLE_ADC_OUTPUT,
+            SAMPLE_HWREV_OUTPUT,
+            SAMPLE_TEMP_OUTPUT,
+            SAMPLE_GPIO_OUTPUT,
+        ]
+        req = maui_manufacturing_pb2.MauiHostOnlyTestRequest(
+            serial_number="TEST_PDC_001",
+            device_port="/dev/ttyUSB0",
+        )
+        resp = self.servicer.run_host_only_tests(req, self.context)
+        self.assertTrue(resp.all_passed)
+        self.assertEqual(resp.pdc_appconfig_ver, "0000042A")
+        self.assertEqual(resp.pdc_fw_ver, "0000002B")
+        # Stale functional log removed, Step 1 & label logs preserved
+        self.assertFalse(os.path.isfile(stale_bsl))
+        self.assertTrue(os.path.isfile(step1_mcu))
+        self.assertTrue(os.path.isfile(label_log))
+
+  def test_check_adb_and_dut_speed_strict_vid_pid_and_dut_authoritative(self):
+    # DUT reports H2H at 480M alongside an unrelated 5000M USB3 root hub + 18d1:5014 CCD,
+    # while host sees H2H at 5000M: DUT 480M must be authoritative (FAIL 5Gbps).
+    dut_usb_out = (
+        "1d6b:0003 speed=5000\n"
+        "18d1:5014 speed=5000\n"
+        "18d1:506d speed=480\n"
+    )
+    with mock.patch("subprocess.run") as mock_run, mock.patch(
+        "server.maui_common.scan_usb_devices",
+        return_value=[
+            UsbDeviceInfo(
+                sys_path="/sys/bus/usb/devices/1-1",
+                vid=0x18D1,
+                pid=0x506D,
+                serial="TEST_MAUI_SERIAL_001",
+                speed="5000",
+            )
+        ],
+    ):
+      mock_run.side_effect = [
+          mock.Mock(returncode=0, stdout="List of devices attached\nTEST_MAUI_SERIAL_001\tdevice\n"),
+          mock.Mock(returncode=0, stdout="device\n"),
+          mock.Mock(returncode=0, stdout=dut_usb_out),
+      ]
+      adb_ok, is_5g, speed_str, _ = self.servicer._check_adb_and_dut_speed("TEST_MAUI_SERIAL_001")
+      self.assertTrue(adb_ok)
+      self.assertFalse(is_5g)
+      self.assertEqual(speed_str, "480M (High-Speed)")
+
+  @mock.patch("os.path.exists", return_value=True)
+  @mock.patch("server.maui_station2_service.open_serial_port")
+  @mock.patch("server.maui_common.write_device_log")
+  @mock.patch(
+      "server.maui_common.scan_usb_devices",
+      return_value=[
+          UsbDeviceInfo(sys_path="/sys/bus/usb/devices/1", vid=0x0BDA, pid=0x5411),
+          UsbDeviceInfo(sys_path="/sys/bus/usb/devices/2", vid=0x0BDA, pid=0x0411),
+          UsbDeviceInfo(sys_path="/sys/bus/usb/devices/3", vid=0x0403, pid=0x6002),
+          UsbDeviceInfo(sys_path="/sys/bus/usb/devices/4", vid=0x18D1, pid=0x506D),
+      ],
+  )
+  def test_host_replug_fails_closed_without_baseline(self, mock_scan, mock_log, mock_serial, mock_exists):
+    mock_ser_instance = mock.MagicMock()
+    mock_serial.return_value.__enter__.return_value = mock_ser_instance
+    with tempfile.TemporaryDirectory() as tmpdir:
+      with mock.patch("server.maui_common.get_device_log_dir", return_value=tmpdir), \
+           mock.patch.object(MauiConsoleTester, "send_command") as mock_send:
+        mock_send.side_effect = [
+            "Maui version 0.81-7fd0d8d\r\nmaui$ ",
+            "App Config Version: 00000318\r\nFW Version: 00000019\r\nmaui$ ",
+            SAMPLE_ADC_FLIPPED_OUTPUT,
+            SAMPLE_HWREV_OUTPUT,
+            SAMPLE_TEMP_OUTPUT,
+            SAMPLE_GPIO_OUTPUT,
+        ]
+        req = maui_manufacturing_pb2.MauiHostReplugTestRequest(
+            serial_number="TEST_NO_BASE",
+            device_port="/dev/ttyUSB0",
+            previous_orientation="",
+        )
+        resp = self.servicer.test_host_replug(req, self.context)
+        self.assertFalse(resp.all_passed)
+        self.assertFalse(resp.host_flip_ok)
+        self.assertIn("No baseline host orientation", resp.message)
 
 
 if __name__ == "__main__":

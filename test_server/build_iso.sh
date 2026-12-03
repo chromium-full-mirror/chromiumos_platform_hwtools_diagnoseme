@@ -13,6 +13,7 @@ NEW_ISO="custom-debian-preseed.iso"
 DOCKER_TAG="maui"
 BUILD_LOCAL=false
 USE_LOCAL=false
+LOCAL_FW=false
 
 # Parse options
 while [[ $# -gt 0 ]]; do
@@ -29,6 +30,10 @@ while [[ $# -gt 0 ]]; do
             USE_LOCAL=true
             shift
             ;;
+        --local-fw)
+            LOCAL_FW=true
+            shift
+            ;;
         -h|--help)
             echo "Usage: ./build_iso.sh [OPTIONS]"
             echo ""
@@ -36,6 +41,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --tag <tag>         Docker image tag to package (default: maui)"
             echo "  --use-local         Use existing local Docker images without pulling from cloud"
             echo "  --build-local       Rebuild Docker images from local workspace source code first"
+            echo "  --local-fw          Use local ../dist/firmware/ without overwriting from GCS"
             echo "  -h, --help          Show this message"
             exit 0
             ;;
@@ -84,7 +90,15 @@ if [ -d "../dist/firmware/pdc" ]; then
     cp -r ../dist/firmware/pdc/* "$OFFLINE_ASSETS_DIR/firmware/pdc/" 2>/dev/null || true
 fi
 
-# Fetch latest stable Maui firmware from GCS (updates if online)
+# Fetch latest stable Maui firmware from GCS (unless --local-fw)
+if [ "$LOCAL_FW" = true ]; then
+    if [ ! -f "$OFFLINE_ASSETS_DIR/firmware/mcu/zephyr.txt" ] || [ ! -f "$OFFLINE_ASSETS_DIR/firmware/pdc/v20_0325_100W.bin" ]; then
+        echo "ERROR: --local-fw requested but zephyr.txt or v20_0325_100W.bin missing from ../dist/firmware/."
+        exit 1
+    fi
+    rm -f "$OFFLINE_ASSETS_DIR/firmware/pdc/v20_0325.bin"
+    echo "Using local firmware only (skipping GCS download)."
+else
 python3 - <<'EOF'
 import os
 import sys
@@ -149,6 +163,7 @@ def resolve_and_download(comp_dir, tag_suffix, file_ext, dest_dir):
 resolve_and_download("mcu-fw", ".mcufw", ".txt", f"{OFFLINE_DIR}/firmware/mcu")
 resolve_and_download("pdc-fw", ".pdcfw", ".bin", f"{OFFLINE_DIR}/firmware/pdc")
 EOF
+fi
 
 # Build local images if requested
 if [ "$BUILD_LOCAL" = true ]; then

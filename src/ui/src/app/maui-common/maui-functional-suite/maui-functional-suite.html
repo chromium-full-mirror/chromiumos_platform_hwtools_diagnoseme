@@ -139,10 +139,10 @@
       </diagnoseme-rework-card>
     }
 
-    <!-- Card 1: Host USB & Console Check -->
+    <!-- Card 1: Host USB & Console Check (Phase 1: Host Only, No Charger) -->
     <diagnoseme-rework-card
       id="func-card-1"
-      title="1. Host USB & Console Verification"
+      title="1. Host USB & Console Verification (No Charger)"
       [progress]="usbCheckInProgress"
       [disabled]="isFatpMode && !barcodeMatches">
       <diagnoseme-rework-card-column column="1">
@@ -157,9 +157,8 @@
           <div class="instructions-box">
             <span class="step-num">Step 2</span>
             <span class="step-text"
-              >Plug the USB-C Charger into the Maui
-              <strong>Charger Passthrough port</strong> (required for Amber
-              LED2).</span
+              >Leave <strong>Charger</strong> and <strong>DUT</strong> ports
+              <strong>unplugged</strong> for Phase 1.</span
             >
           </div>
           <div class="instructions-box">
@@ -201,7 +200,7 @@
               <span
                 class="value code"
                 [style.color]="card1TempOk ? '#137333' : '#c5221f'"
-                >{{ card1TempC | number: '1.1-1' }} °C (20–65°C)</span
+                >{{ card1TempC | number: '1.1-1' }} °C (15–65°C)</span
               >
             </div>
           }
@@ -234,6 +233,7 @@
           }
           <div class="actions-wrapper" style="display: flex; gap: 8px;">
             <button
+              #usbCheckBtn
               mat-raised-button
               color="primary"
               class="action-btn-wide"
@@ -259,208 +259,12 @@
       </diagnoseme-rework-card-column>
     </diagnoseme-rework-card>
 
-    <!-- Card 2: Host Cable 180° Flip Test -->
+    <!-- Card 2: BSL Button Test (ADC Status) -->
     <diagnoseme-rework-card
       id="func-card-2"
-      title="2. Host Cable 180° Orientation Flip Test"
-      [progress]="replugInProgress"
-      [disabled]="!usbCheckPassed">
-      <diagnoseme-rework-card-column column="1">
-        <div class="steps-vertical-container">
-          <div class="instructions-box">
-            <span class="step-num">Step 1</span>
-            <span class="step-text"
-              >Unplug the Host USB-C cable from the Maui board.</span
-            >
-          </div>
-          <div class="instructions-box">
-            <span class="step-num">Step 2</span>
-            <span class="step-text"
-              >Flip the connector <strong>180 degrees</strong> and plug it back
-              in.</span
-            >
-          </div>
-          <div class="instructions-box">
-            <span class="step-num">Step 3</span>
-            <span class="step-text"
-              >Click <strong>Verify Host 180° Flip</strong>.</span
-            >
-          </div>
-        </div>
-      </diagnoseme-rework-card-column>
-
-      <diagnoseme-rework-card-column column="2">
-        <div class="status-panel">
-          @if (card2Orientation) {
-            <div class="info-row">
-              <span class="label">Host CC Orientation:</span>
-              <span class="value code">{{ card2Orientation }}</span>
-            </div>
-          }
-          @if (card2Hwrev !== null) {
-            <div class="info-row">
-              <span class="label">HW Revision:</span>
-              <span
-                class="value code"
-                [style.color]="card2HwrevOk ? '#137333' : '#c5221f'"
-                >{{ card2Hwrev }} (Expected: 2)</span
-              >
-            </div>
-          }
-          @if (card2TempC !== null) {
-            <div class="info-row">
-              <span class="label">Temperature:</span>
-              <span
-                class="value code"
-                [style.color]="card2TempOk ? '#137333' : '#c5221f'"
-                >{{ card2TempC | number: '1.1-1' }} °C (20–65°C)</span
-              >
-            </div>
-          }
-          @if (card2Pp5000Mv > 0) {
-            <div class="info-row">
-              <span class="label">Voltages:</span>
-              <span
-                class="value code"
-                [style.color]="card2VoltagesOk ? '#137333' : '#c5221f'">
-                PP5000: {{ card2Pp5000Mv }}mV, Host: {{ card2HostVbusMv }}mV,
-                CHG: {{ card2ChgVbusMv }}mV
-              </span>
-            </div>
-          }
-          @if (card2GpioDetails) {
-            <div class="info-row">
-              <span class="label">GPIOs:</span>
-              <span
-                class="value code"
-                [style.color]="card2GpiosOk ? '#137333' : '#c5221f'">
-                {{ card2GpiosOk ? '19/19 Verified' : card2GpioDetails }}
-              </span>
-            </div>
-          }
-          @if (replugMessage) {
-            <div class="info-row">
-              <span class="label">Flip Status:</span>
-              <span class="badge" [class.badge-active]="replugPassed">{{
-                replugMessage
-              }}</span>
-            </div>
-          }
-          <div class="actions-wrapper" style="display: flex; gap: 8px;">
-            <button
-              #replugBtn
-              mat-raised-button
-              color="primary"
-              class="action-btn-wide"
-              [disabled]="!usbCheckPassed || replugInProgress"
-              (click)="runHostReplug()">
-              <mat-icon>swap_horiz</mat-icon>
-              Verify Host 180° Flip
-            </button>
-            <button
-              mat-stroked-button
-              color="warn"
-              [disabled]="!usbCheckPassed || replugInProgress"
-              (click)="bypassReplug()">
-              <mat-icon>skip_next</mat-icon>
-              Bypass
-            </button>
-          </div>
-        </div>
-      </diagnoseme-rework-card-column>
-
-      <diagnoseme-rework-card-column column="3">
-        <test-pass-fail-button #replugStatus></test-pass-fail-button>
-      </diagnoseme-rework-card-column>
-    </diagnoseme-rework-card>
-
-    <!-- Card 3: RESET Button Test -->
-    <diagnoseme-rework-card
-      id="func-card-3"
-      title="3. Interactive RESET Button Test"
-      [progress]="resetBaselineInProgress || resetVerifyInProgress"
-      [disabled]="!replugPassed">
-      <diagnoseme-rework-card-column column="1">
-        <div class="steps-vertical-container">
-          <div class="instructions-box">
-            <span class="step-num">Step 1</span>
-            <span class="step-text"
-              >Click <strong>1. Check Baseline Uptime</strong>.</span
-            >
-          </div>
-          <div class="instructions-box">
-            <span class="step-num">Step 2</span>
-            <span class="step-text"
-              >Press the physical <strong>RESET</strong> button on the Maui
-              board.</span
-            >
-          </div>
-          <div class="instructions-box">
-            <span class="step-num">Step 3</span>
-            <span class="step-text"
-              >Click <strong>2. Verify Reboot</strong>.</span
-            >
-          </div>
-        </div>
-      </diagnoseme-rework-card-column>
-
-      <diagnoseme-rework-card-column column="2">
-        <div class="status-panel">
-          @if (resetMessage) {
-            <div class="info-row">
-              <span class="label">Reset Status:</span>
-              <span class="badge" [class.badge-active]="resetPassed">{{
-                resetMessage
-              }}</span>
-            </div>
-          }
-          <div class="actions-wrapper" style="display: flex; gap: 8px;">
-            <button
-              #captureResetBtn
-              mat-raised-button
-              color="accent"
-              class="action-btn-wide"
-              [disabled]="!replugPassed || resetBaselineInProgress"
-              (click)="captureResetBaseline()">
-              <mat-icon>timer</mat-icon>
-              1. Check Baseline Uptime
-            </button>
-            <button
-              mat-raised-button
-              color="primary"
-              class="action-btn-wide"
-              [disabled]="
-                !resetBaselineCaptured ||
-                resetBaselineInProgress ||
-                resetVerifyInProgress
-              "
-              (click)="verifyResetReboot()">
-              <mat-icon>restart_alt</mat-icon>
-              2. Verify Reboot
-            </button>
-            <button
-              mat-stroked-button
-              color="warn"
-              [disabled]="!replugPassed || resetVerifyInProgress"
-              (click)="bypassReset()">
-              <mat-icon>skip_next</mat-icon>
-              Bypass
-            </button>
-          </div>
-        </div>
-      </diagnoseme-rework-card-column>
-
-      <diagnoseme-rework-card-column column="3">
-        <test-pass-fail-button #resetStatus></test-pass-fail-button>
-      </diagnoseme-rework-card-column>
-    </diagnoseme-rework-card>
-
-    <!-- Card 4: BSL Button Test (ADC Status) -->
-    <diagnoseme-rework-card
-      id="func-card-4"
-      title="4. Interactive BSL Button Test (ADC Status)"
+      title="2. Interactive BSL Button Test (ADC Status)"
       [progress]="bslAdcInProgress"
-      [disabled]="!resetPassed">
+      [disabled]="!usbCheckPassed">
       <diagnoseme-rework-card-column column="1">
         <div class="steps-vertical-container">
           <div class="instructions-box">
@@ -507,7 +311,7 @@
               mat-raised-button
               color="primary"
               class="action-btn-wide"
-              [disabled]="!resetPassed || bslAdcInProgress"
+              [disabled]="!usbCheckPassed || bslAdcInProgress"
               (click)="readBslButton()">
               <mat-icon>touch_app</mat-icon>
               Read BSL ADC
@@ -515,7 +319,7 @@
             <button
               mat-stroked-button
               color="warn"
-              [disabled]="!resetPassed || bslAdcInProgress"
+              [disabled]="!usbCheckPassed || bslAdcInProgress"
               (click)="bypassBsl()">
               <mat-icon>skip_next</mat-icon>
               Bypass
@@ -529,24 +333,392 @@
       </diagnoseme-rework-card-column>
     </diagnoseme-rework-card>
 
-    <!-- Card 5: Visual LED Verification -->
+    <!-- Card 3: RESET Button Test -->
     <diagnoseme-rework-card
-      id="func-card-5"
-      title="5. Visual LED Verification"
+      id="func-card-3"
+      title="3. Interactive RESET Button Test"
+      [progress]="resetBaselineInProgress || resetVerifyInProgress"
       [disabled]="!bslPassed">
       <diagnoseme-rework-card-column column="1">
         <div class="steps-vertical-container">
           <div class="instructions-box">
             <span class="step-num">Step 1</span>
             <span class="step-text"
-              >Visually inspect the LEDs on the Maui board:</span
+              >Click <strong>1. Check Baseline Uptime</strong>.</span
+            >
+          </div>
+          <div class="instructions-box">
+            <span class="step-num">Step 2</span>
+            <span class="step-text"
+              >Press the physical <strong>RESET</strong> button on the Maui
+              board.</span
+            >
+          </div>
+          <div class="instructions-box">
+            <span class="step-num">Step 3</span>
+            <span class="step-text"
+              >Click <strong>2. Verify Reboot</strong>.</span
+            >
+          </div>
+        </div>
+      </diagnoseme-rework-card-column>
+
+      <diagnoseme-rework-card-column column="2">
+        <div class="status-panel">
+          @if (resetMessage) {
+            <div class="info-row">
+              <span class="label">Reset Status:</span>
+              <span class="badge" [class.badge-active]="resetPassed">{{
+                resetMessage
+              }}</span>
+            </div>
+          }
+          <div class="actions-wrapper" style="display: flex; gap: 8px;">
+            <button
+              #captureResetBtn
+              mat-raised-button
+              color="accent"
+              class="action-btn-wide"
+              [disabled]="!bslPassed || resetBaselineInProgress"
+              (click)="captureResetBaseline()">
+              <mat-icon>timer</mat-icon>
+              1. Check Baseline Uptime
+            </button>
+            <button
+              mat-raised-button
+              color="primary"
+              class="action-btn-wide"
+              [disabled]="
+                !resetBaselineCaptured ||
+                resetBaselineInProgress ||
+                resetVerifyInProgress
+              "
+              (click)="verifyResetReboot()">
+              <mat-icon>restart_alt</mat-icon>
+              2. Verify Reboot
+            </button>
+            <button
+              mat-stroked-button
+              color="warn"
+              [disabled]="!bslPassed || resetVerifyInProgress"
+              (click)="bypassReset()">
+              <mat-icon>skip_next</mat-icon>
+              Bypass
+            </button>
+          </div>
+        </div>
+      </diagnoseme-rework-card-column>
+
+      <diagnoseme-rework-card-column column="3">
+        <test-pass-fail-button #resetStatus></test-pass-fail-button>
+      </diagnoseme-rework-card-column>
+    </diagnoseme-rework-card>
+
+    <!-- Card 4: Host Cable 180° Flip Test (No Charger) -->
+    <diagnoseme-rework-card
+      id="func-card-4"
+      title="4. Host Cable 180° Orientation Flip Test (No Charger)"
+      [progress]="replugInProgress"
+      [disabled]="!resetPassed">
+      <diagnoseme-rework-card-column column="1">
+        <div class="steps-vertical-container">
+          <div class="instructions-box">
+            <span class="step-num">Step 1</span>
+            <span class="step-text"
+              >Unplug the Host USB-C cable from the Maui board (keep Charger and
+              DUT unplugged).</span
+            >
+          </div>
+          <div class="instructions-box">
+            <span class="step-num">Step 2</span>
+            <span class="step-text"
+              >Flip the connector <strong>180 degrees</strong> and plug it back
+              in.</span
+            >
+          </div>
+          <div class="instructions-box">
+            <span class="step-num">Step 3</span>
+            <span class="step-text"
+              >Click <strong>Verify Host 180° Flip</strong>.</span
+            >
+          </div>
+        </div>
+      </diagnoseme-rework-card-column>
+
+      <diagnoseme-rework-card-column column="2">
+        <div class="status-panel">
+          @if (card2Orientation) {
+            <div class="info-row">
+              <span class="label">Host CC Orientation:</span>
+              <span class="value code">{{ card2Orientation }}</span>
+            </div>
+          }
+          @if (card2Hwrev !== null) {
+            <div class="info-row">
+              <span class="label">HW Revision:</span>
+              <span
+                class="value code"
+                [style.color]="card2HwrevOk ? '#137333' : '#c5221f'"
+                >{{ card2Hwrev }} (Expected: 2)</span
+              >
+            </div>
+          }
+          @if (card2TempC !== null) {
+            <div class="info-row">
+              <span class="label">Temperature:</span>
+              <span
+                class="value code"
+                [style.color]="card2TempOk ? '#137333' : '#c5221f'"
+                >{{ card2TempC | number: '1.1-1' }} °C (15–65°C)</span
+              >
+            </div>
+          }
+          @if (card2Pp5000Mv > 0) {
+            <div class="info-row">
+              <span class="label">Voltages:</span>
+              <span
+                class="value code"
+                [style.color]="card2VoltagesOk ? '#137333' : '#c5221f'">
+                PP5000: {{ card2Pp5000Mv }}mV, Host: {{ card2HostVbusMv }}mV,
+                CHG: {{ card2ChgVbusMv }}mV
+              </span>
+            </div>
+          }
+          @if (card2GpioDetails) {
+            <div class="info-row">
+              <span class="label">GPIOs:</span>
+              <span
+                class="value code"
+                [style.color]="card2GpiosOk ? '#137333' : '#c5221f'">
+                {{ card2GpiosOk ? '19/19 Verified' : card2GpioDetails }}
+              </span>
+            </div>
+          }
+          @if (replugMessage) {
+            <div class="info-row">
+              <span class="label">Flip Status:</span>
+              <span class="badge" [class.badge-active]="replugPassed">{{
+                replugMessage
+              }}</span>
+            </div>
+          }
+          <div class="actions-wrapper" style="display: flex; gap: 8px;">
+            <button
+              #replugBtn
+              mat-raised-button
+              color="primary"
+              class="action-btn-wide"
+              [disabled]="!resetPassed || replugInProgress"
+              (click)="runHostReplug()">
+              <mat-icon>swap_horiz</mat-icon>
+              Verify Host 180° Flip
+            </button>
+            <button
+              mat-stroked-button
+              color="warn"
+              [disabled]="!resetPassed || replugInProgress"
+              (click)="bypassReplug()">
+              <mat-icon>skip_next</mat-icon>
+              Bypass
+            </button>
+          </div>
+        </div>
+      </diagnoseme-rework-card-column>
+
+      <diagnoseme-rework-card-column column="3">
+        <test-pass-fail-button #replugStatus></test-pass-fail-button>
+      </diagnoseme-rework-card-column>
+    </diagnoseme-rework-card>
+
+    <!-- Card 5: Host + DUT Verification (Phase 2: No Charger / Battery Sink) -->
+    <diagnoseme-rework-card
+      id="func-card-5"
+      title="5. Host + DUT Verification (No Charger / Battery Sink)"
+      [progress]="stage3InProgress"
+      [disabled]="!replugPassed">
+      <diagnoseme-rework-card-column column="1">
+        <div class="steps-vertical-container">
+          <div class="instructions-box">
+            <span class="step-num">Step 1</span>
+            <span class="step-text"
+              >Keep Maui <strong>Host USB-C port</strong> connected (do
+              <strong>NOT</strong> plug Charger yet).</span
+            >
+          </div>
+          <div class="instructions-box">
+            <span class="step-num">Step 2</span>
+            <span class="step-text"
+              >Connect Maui <strong>DUT USB-C port</strong> to the Chromebook
+              DUT.</span
+            >
+          </div>
+          <div class="instructions-box">
+            <span class="step-num">Step 3</span>
+            <span class="step-text"
+              >Click <strong>Verify Host + DUT (No Charger)</strong>.</span
+            >
+          </div>
+        </div>
+      </diagnoseme-rework-card-column>
+
+      <diagnoseme-rework-card-column column="2">
+        <div class="status-panel">
+          @if (stage3StatusValue !== 'NOT_RUN') {
+            <div class="info-row">
+              <span class="label">Charger Status:</span>
+              <span class="value" [class.tag-prog]="chargerDisconnected">
+                {{
+                  chargerDisconnected
+                    ? 'Disconnected (Verified)'
+                    : 'Plug Detected'
+                }}
+              </span>
+            </div>
+          }
+          @if (dutNoChargerOrientation) {
+            <div class="info-row">
+              <span class="label">DUT SBU Baseline:</span>
+              <span class="value code">{{ dutNoChargerOrientation }}</span>
+            </div>
+          }
+          @if (stage3H2hLinkSpeed) {
+            <div class="info-row">
+              <span class="label">H2H / ADB Speed:</span>
+              <span class="value code"
+                >{{ stage3H2hLinkSpeed }} ({{ stage3AdbDutSpeed || 'N/A' }})</span
+              >
+            </div>
+          }
+          @if (stage3Passed) {
+            <div class="info-row">
+              <span class="label">Battery Sink & Data:</span>
+              <span class="badge badge-active"
+                >5Gbps & CCD Consoles Active on Battery</span
+              >
+            </div>
+          }
+          <div class="actions-wrapper" style="display: flex; gap: 8px;">
+            <button
+              #stage3Btn
+              mat-raised-button
+              color="primary"
+              class="action-btn-wide"
+              [disabled]="!replugPassed || stage3InProgress"
+              (click)="runStage3()">
+              <mat-icon>usb</mat-icon>
+              Verify Host + DUT (No Charger)
+            </button>
+            <button
+              mat-stroked-button
+              color="warn"
+              [disabled]="!replugPassed || stage3InProgress"
+              (click)="bypassStage3()">
+              <mat-icon>skip_next</mat-icon>
+              Bypass
+            </button>
+          </div>
+        </div>
+      </diagnoseme-rework-card-column>
+
+      <diagnoseme-rework-card-column column="3">
+        <test-pass-fail-button #stage3Status></test-pass-fail-button>
+      </diagnoseme-rework-card-column>
+    </diagnoseme-rework-card>
+
+    <!-- Card 6: 180° DUT Cable Flip Polarity Verification (No Charger) -->
+    <diagnoseme-rework-card
+      id="func-card-6"
+      title="6. 180° DUT Cable Flip Polarity Verification (No Charger)"
+      [progress]="stage2InProgress"
+      [disabled]="!stage3Passed">
+      <diagnoseme-rework-card-column column="1">
+        <div class="steps-vertical-container">
+          <div class="instructions-box">
+            <span class="step-num">Step 1</span>
+            <span class="step-text"
+              >Unplug DUT USB-C cable from the Chromebook DUT (keep Charger
+              unplugged).</span
+            >
+          </div>
+          <div class="instructions-box">
+            <span class="step-num">Step 2</span>
+            <span class="step-text"
+              >Flip connector <strong>180 degrees</strong> and plug it back
+              into the DUT.</span
+            >
+          </div>
+          <div class="instructions-box">
+            <span class="step-num">Step 3</span>
+            <span class="step-text"
+              >Click <strong>Verify 180° SBU Flip</strong>.</span
+            >
+          </div>
+        </div>
+      </diagnoseme-rework-card-column>
+
+      <diagnoseme-rework-card-column column="2">
+        <div class="status-panel">
+          @if (dutOrientation) {
+            <div class="info-row">
+              <span class="label">SBU Orientation:</span>
+              <span class="badge badge-active">{{ dutOrientation }}</span>
+            </div>
+          }
+          @if (stage2Passed) {
+            <div class="info-row">
+              <span class="label">Link Recovery:</span>
+              <span class="badge badge-active">5Gbps + CCD Recovered (No Charger)</span>
+            </div>
+          }
+          <div class="actions-wrapper" style="display: flex; gap: 8px;">
+            <button
+              #stage2Btn
+              mat-raised-button
+              color="primary"
+              class="action-btn-wide"
+              [disabled]="!stage3Passed || stage2InProgress"
+              (click)="runStage2()">
+              <mat-icon>sync_alt</mat-icon>
+              Verify 180° SBU Flip
+            </button>
+            <button
+              mat-stroked-button
+              color="warn"
+              [disabled]="!stage3Passed || stage2InProgress"
+              (click)="bypassStage2()">
+              <mat-icon>skip_next</mat-icon>
+              Bypass
+            </button>
+          </div>
+        </div>
+      </diagnoseme-rework-card-column>
+
+      <diagnoseme-rework-card-column column="3">
+        <test-pass-fail-button #stage2Status></test-pass-fail-button>
+      </diagnoseme-rework-card-column>
+    </diagnoseme-rework-card>
+
+    <!-- Card 7: Visual LED Verification (Phase 3: Plug PD Charger Once) -->
+    <diagnoseme-rework-card
+      id="func-card-7"
+      title="7. Visual LED Verification (Plug PD Charger)"
+      [disabled]="!stage2Passed">
+      <diagnoseme-rework-card-column column="1">
+        <div class="steps-vertical-container">
+          <div class="instructions-box">
+            <span class="step-num">Step 1</span>
+            <span class="step-text"
+              >Plug the external USB-C PD Charger into Maui
+              <strong>Charger Passthrough port</strong> (keep Host and DUT
+              connected).</span
             >
           </div>
           <div class="instructions-box">
             <span class="step-num">LED 1</span>
             <span class="step-text"
-              ><strong>Amber LED (PD Contract)</strong> — Must be ON when
-              charger plugged.</span
+              ><strong>Amber LED (PD Contract)</strong> — Must be
+              <strong>BLINKING</strong> when both Charger and DUT are
+              connected.</span
             >
           </div>
           <div class="instructions-box">
@@ -570,7 +742,7 @@
         <div class="status-panel">
           <div class="led-checkbox-group">
             <mat-checkbox [(ngModel)]="ledAmberChecked" color="primary">
-              Amber LED (PD Contract) ON
+              Amber LED (PD Contract) Blinking (Charger + DUT)
             </mat-checkbox>
             <mat-checkbox [(ngModel)]="ledGreenChecked" color="primary">
               Green LED (Host Link) Blinking at 1 Hz
@@ -582,7 +754,7 @@
               mat-raised-button
               color="primary"
               class="action-btn-wide"
-              [disabled]="!bslPassed"
+              [disabled]="!stage2Passed"
               (click)="confirmLeds()">
               <mat-icon>lightbulb</mat-icon>
               Confirm LEDs Inspected
@@ -590,7 +762,7 @@
             <button
               mat-stroked-button
               color="warn"
-              [disabled]="!bslPassed"
+              [disabled]="!stage2Passed"
               (click)="bypassLeds()">
               <mat-icon>skip_next</mat-icon>
               Bypass
@@ -604,10 +776,10 @@
       </diagnoseme-rework-card-column>
     </diagnoseme-rework-card>
 
-    <!-- Card 6: Host + DUT + Charger Verification (PD & Data Path) -->
+    <!-- Card 8: Host + DUT + Charger Verification (20V PD & Data Path) -->
     <diagnoseme-rework-card
-      id="func-card-6"
-      title="6. Host + DUT + Charger Verification (PD & Data Path)"
+      id="func-card-8"
+      title="8. Host + DUT + Charger Verification (20V PD & Data Path)"
       [progress]="stage1InProgress"
       [disabled]="!ledPassed">
       <diagnoseme-rework-card-column column="1">
@@ -615,27 +787,15 @@
           <div class="instructions-box">
             <span class="step-num">Step 1</span>
             <span class="step-text"
-              >Connect Maui <strong>Host USB-C port</strong> to the Host PC.</span
+              >Keep <strong>Host</strong>, <strong>DUT</strong>, and
+              <strong>PD Charger</strong> connected (no cable change).</span
             >
           </div>
           <div class="instructions-box">
             <span class="step-num">Step 2</span>
             <span class="step-text"
-              >Connect Maui <strong>DUT USB-C port</strong> to the Chromebook
-              DUT.</span
-            >
-          </div>
-          <div class="instructions-box">
-            <span class="step-num">Step 3</span>
-            <span class="step-text"
-              >Plug external USB-C PD Charger into Maui
-              <strong>Charger Passthrough port</strong>.</span
-            >
-          </div>
-          <div class="instructions-box">
-            <span class="step-num">Step 4</span>
-            <span class="step-text"
-              >Click <strong>Verify Host + DUT + Charger</strong>.</span
+              >Click <strong>Verify Host + DUT + Charger</strong> to validate
+              20V PD contract, 5Gbps H2H, and CCD consoles.</span
             >
           </div>
         </div>
@@ -727,31 +887,27 @@
       </diagnoseme-rework-card-column>
     </diagnoseme-rework-card>
 
-    <!-- Card 7: 180° DUT Cable Flip Polarity Verification (With Charger) -->
+    <!-- Card 9: ADB Data Transfer Reliability Test -->
     <diagnoseme-rework-card
-      id="func-card-7"
-      title="7. 180° DUT Cable Flip Polarity Verification (With Charger)"
-      [progress]="stage2InProgress"
+      id="func-card-adb"
+      title="9. ADB Data Transfer Reliability Test"
+      [progress]="adbTransferInProgress"
       [disabled]="!stage1Passed">
       <diagnoseme-rework-card-column column="1">
         <div class="steps-vertical-container">
           <div class="instructions-box">
             <span class="step-num">Step 1</span>
             <span class="step-text"
-              >Unplug DUT USB-C cable from the Chromebook DUT.</span
+              >Keep <strong>Host</strong>, <strong>DUT</strong>, and
+              <strong>PD Charger</strong> connected (no cable change).</span
             >
           </div>
           <div class="instructions-box">
             <span class="step-num">Step 2</span>
             <span class="step-text"
-              >Flip connector <strong>180 degrees</strong> and plug it back
-              into the DUT (keep Charger connected).</span
-            >
-          </div>
-          <div class="instructions-box">
-            <span class="step-num">Step 3</span>
-            <span class="step-text"
-              >Click <strong>Verify 180° SBU Flip</strong>.</span
+              >Click <strong>Run ADB Transfer Test</strong> to push and pull two
+              random files (~200 MiB each) over H2H USB 3 and verify SHA-1
+              integrity.</span
             >
           </div>
         </div>
@@ -759,108 +915,58 @@
 
       <diagnoseme-rework-card-column column="2">
         <div class="status-panel">
-          @if (dutOrientation) {
+          @if (adbTransferSizeMb > 0) {
             <div class="info-row">
-              <span class="label">SBU Orientation:</span>
-              <span class="badge badge-active">{{ dutOrientation }}</span>
-            </div>
-          }
-          @if (stage2Passed) {
-            <div class="info-row">
-              <span class="label">Link Recovery:</span>
-              <span class="badge badge-active">5Gbps + CCD + PD Recovered</span>
-            </div>
-          }
-          <div class="actions-wrapper" style="display: flex; gap: 8px;">
-            <button
-              #stage2Btn
-              mat-raised-button
-              color="primary"
-              class="action-btn-wide"
-              [disabled]="!stage1Passed || stage2InProgress"
-              (click)="runStage2()">
-              <mat-icon>sync_alt</mat-icon>
-              Verify 180° SBU Flip
-            </button>
-            <button
-              mat-stroked-button
-              color="warn"
-              [disabled]="!stage1Passed || stage2InProgress"
-              (click)="bypassStage2()">
-              <mat-icon>skip_next</mat-icon>
-              Bypass
-            </button>
-          </div>
-        </div>
-      </diagnoseme-rework-card-column>
-
-      <diagnoseme-rework-card-column column="3">
-        <test-pass-fail-button #stage2Status></test-pass-fail-button>
-      </diagnoseme-rework-card-column>
-    </diagnoseme-rework-card>
-
-    <!-- Card 8: Charger Disconnect Verification (No Charger) -->
-    <diagnoseme-rework-card
-      id="func-card-8"
-      title="8. Charger Disconnect Verification (No Charger)"
-      [progress]="stage3InProgress"
-      [disabled]="!stage2Passed">
-      <diagnoseme-rework-card-column column="1">
-        <div class="steps-vertical-container">
-          <div class="instructions-box">
-            <span class="step-num">Step 1</span>
-            <span class="step-text"
-              >Unplug the external USB-C PD Charger from Maui
-              <strong>Charger Passthrough port</strong>.</span
-            >
-          </div>
-          <div class="instructions-box">
-            <span class="step-num">Step 2</span>
-            <span class="step-text"
-              >Click <strong>Verify Charger Disconnected</strong>.</span
-            >
-          </div>
-        </div>
-      </diagnoseme-rework-card-column>
-
-      <diagnoseme-rework-card-column column="2">
-        <div class="status-panel">
-          @if (stage3StatusValue !== 'NOT_RUN') {
-            <div class="info-row">
-              <span class="label">Charger Status:</span>
-              <span class="value" [class.tag-prog]="chargerDisconnected">
-                {{
-                  chargerDisconnected
-                    ? 'Disconnected (Verified)'
-                    : 'Plug Detected'
-                }}
-              </span>
-            </div>
-          }
-          @if (stage3Passed) {
-            <div class="info-row">
-              <span class="label">Battery Sink & Data:</span>
-              <span class="badge badge-active"
-                >5Gbps & CCD Consoles Active on Battery</span
+              <span class="label">Transfer Volume:</span>
+              <span class="value code"
+                >{{ adbTransferSizeMb }} MiB total ({{
+                  adbTransferSeconds | number: '1.1-1'
+                }}s / {{ adbTransferDeadlineS }}s limit)</span
               >
             </div>
           }
+          @if (adbTransferPushMbS > 0 || adbTransferPullMbS > 0) {
+            <div class="info-row">
+              <span class="label">Throughput:</span>
+              <span class="value code"
+                >Push {{ adbTransferPushMbS | number: '1.1-1' }} MB/s | Pull
+                {{ adbTransferPullMbS | number: '1.1-1' }} MB/s</span
+              >
+            </div>
+          }
+          @if (adbTransferHostLinkMbps > 0 || adbTransferDutLinkMbps > 0) {
+            <div class="info-row">
+              <span class="label">H2H USB Link:</span>
+              <span class="value code"
+                >Host {{ adbTransferHostLinkMbps }} Mb/s | DUT
+                {{ adbTransferDutLinkMbps }} Mb/s</span
+              >
+            </div>
+          }
+          @if (adbTransferMessage) {
+            <div class="info-row">
+              <span class="label">Result:</span>
+              <span class="badge" [class.badge-active]="adbTransferPassed">{{
+                adbTransferMessage
+              }}</span>
+            </div>
+          }
           <div class="actions-wrapper" style="display: flex; gap: 8px;">
             <button
-              #stage3Btn
+              #adbTransferBtn
               mat-raised-button
               color="primary"
               class="action-btn-wide"
-              [disabled]="!stage2Passed || stage3InProgress"
-              (click)="runStage3()">
-              <mat-icon>power_off</mat-icon>
-              Verify Charger Disconnected
+              [disabled]="!stage1Passed || adbTransferInProgress"
+              (click)="runAdbTransfer()">
+              <mat-icon>swap_vert</mat-icon>
+              Run ADB Transfer Test
             </button>
             <button
               mat-stroked-button
               color="warn"
-              [disabled]="!stage2Passed || stage3InProgress"
-              (click)="bypassStage3()">
+              [disabled]="!stage1Passed || adbTransferInProgress"
+              (click)="bypassAdbTransfer()">
               <mat-icon>skip_next</mat-icon>
               Bypass
             </button>
@@ -869,22 +975,23 @@
       </diagnoseme-rework-card-column>
 
       <diagnoseme-rework-card-column column="3">
-        <test-pass-fail-button #stage3Status></test-pass-fail-button>
+        <test-pass-fail-button #adbTransferStatus></test-pass-fail-button>
       </diagnoseme-rework-card-column>
     </diagnoseme-rework-card>
 
-    <!-- Card 9: Log Compilation & Archival -->
+    <!-- Card 10: Log Compilation & Archival -->
     <diagnoseme-rework-card
-      id="func-card-9"
-      [title]="isFatpMode ? '9. FATP QT0 Summary & Archival' : '9. SMT Log Completion & Archival'"
+      id="func-card-10"
+      [title]="isFatpMode ? '10. FATP QT0 Summary & Archival' : '10. SMT Log Completion & Archival'"
       [progress]="savingLogs || inspectingLogs"
-      [disabled]="!stage3Passed">
+      [disabled]="!adbTransferPassed">
       <diagnoseme-rework-card-column column="1">
         <div class="steps-vertical-container">
           <div class="instructions-box">
             <span class="step-num">Step 1</span>
             <span class="step-text"
-              >Disconnect the tested Maui unit from the host USB-C port.</span
+              >Disconnect Charger, DUT, and Host USB-C cables from the tested
+              Maui unit.</span
             >
           </div>
           <div class="instructions-box">
@@ -898,13 +1005,13 @@
 
       <diagnoseme-rework-card-column column="2">
         <div class="status-panel">
-          @if (stage3Passed && deviceConnected && !logsSaved) {
+          @if (adbTransferPassed && deviceConnected && !logsSaved) {
             <div class="operator-warning-banner">
               <mat-icon>warning</mat-icon>
               <span><strong>Operator Action Required:</strong> Please disconnect the Maui unit from the host USB port to enable log archival and complete testing.</span>
             </div>
           }
-          @if (stage3Passed && !deviceConnected && !logsSaved) {
+          @if (adbTransferPassed && !deviceConnected && !logsSaved) {
             <div class="operator-ready-banner">
               <mat-icon>check_circle</mat-icon>
               <span><strong>Ready for Archival:</strong> Maui unit disconnected. Click <strong>{{ isFatpMode ? 'Save FATP Logs' : 'Save SMT Logs' }}</strong> to finalize.</span>
@@ -927,7 +1034,7 @@
             <span class="label">Physical Connection:</span>
             <span
               class="badge"
-              [class.badge-active]="!deviceConnected && stage3Passed"
+              [class.badge-active]="!deviceConnected && adbTransferPassed"
               [class.badge-fail]="deviceConnected">
               {{ deviceConnected ? 'Unit Still Connected (Unplug to proceed)' : 'Unit Disconnected (Safe to Save Logs)' }}
             </span>
@@ -943,7 +1050,7 @@
             <span
               class="badge"
               [class.badge-active]="logsSaved"
-              [class.badge-fail]="!logsSaved && stage3Passed">
+              [class.badge-fail]="!logsSaved && adbTransferPassed">
               {{
                 logsSaved
                   ? (isFatpMode ? 'FATP QT0 Report Saved' : 'SMT Report Saved')
@@ -1025,7 +1132,7 @@
             <button
               mat-stroked-button
               color="accent"
-              [disabled]="!stage3Passed || inspectingLogs"
+              [disabled]="!adbTransferPassed || inspectingLogs"
               (click)="inspectLogs()">
               <mat-icon>refresh</mat-icon>
               Refresh Logs Checklist
