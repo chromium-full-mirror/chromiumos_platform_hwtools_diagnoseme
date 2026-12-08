@@ -24,7 +24,7 @@ RUN npx protoc --plugin=protoc-gen-ng=$(which protoc-gen-ng) --ng_out=./generate
 
 ##############################################################################
 
-FROM python:3-trixie AS protogen_python
+FROM python:3.14-slim-trixie AS protogen_python
 
 WORKDIR /workspace
 COPY dockerfiles/utilities/requirements.txt .

@@ -136,13 +136,13 @@ steps:
     - /workspace
   waitFor: ['check-substitutions']
 
-- name: 'python:3.13'
+- name: 'python:3.14-slim-trixie'
   id: 'test-pylint'
   entrypoint: 'bash'
   args:
   - '-c'
   - |
-    python3 -m pip install -r dockerfiles/rpcserver/requirements.txt --require-hashes --break-system-packages
+    python3 -m pip install --no-cache-dir -r dockerfiles/rpcserver/requirements-dev.txt --require-hashes --break-system-packages
     pylint --load-plugins=pylint_protobuf --rcfile=/workspace/pylintrc /workspace/src/server
   waitFor: ['copy-python-protos']
 

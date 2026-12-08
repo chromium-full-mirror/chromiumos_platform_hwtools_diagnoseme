@@ -113,17 +113,17 @@ steps:
     - /workspace
   waitFor: ['-']
 
-- name: 'python:3.13'
+- name: 'python:3.14-slim-trixie'
   id: 'test-pylint'
   entrypoint: 'bash'
   args:
   - '-c'
   - |
-    python3 -m pip install -r dockerfiles/rpcserver/requirements.txt --require-hashes --break-system-packages
+    python3 -m pip install --no-cache-dir -r dockerfiles/rpcserver/requirements-dev.txt --require-hashes --break-system-packages
     pylint --load-plugins=pylint_protobuf --rcfile=/workspace/pylintrc /workspace/src/server
   waitFor: ['copy-python-protos']
 
-- name: 'python:3.13'
+- name: 'python:3.14-slim-trixie'
   id: 'test-unit'
   entrypoint: 'bash'
   args:
@@ -132,9 +132,7 @@ steps:
     set -e
     # Backend and station script unit tests, incl. the editions.json
     # consistency checks (test_editions) and the config / deb checks.
-    python3 -m pip install -r dockerfiles/rpcserver/requirements.txt --require-hashes --break-system-packages
-    # pytest, and the docker module of servod.py (python3-docker in the image).
-    python3 -m pip install pytest==9.2.0 docker==7.2.0 --break-system-packages
+    python3 -m pip install --no-cache-dir -r dockerfiles/rpcserver/requirements-dev.txt --require-hashes --break-system-packages
     python3 -m pytest -q -p no:cacheprovider src/server/tests/unit
   waitFor: ['copy-python-protos']
 
@@ -196,7 +194,7 @@ steps:
     done
   waitFor: ['fetch-dist-blobs']
 
-- name: 'python:3.13'
+- name: 'python:3.14-slim-trixie'
   id: 'check-debs'
   entrypoint: 'bash'
   args:

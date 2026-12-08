@@ -3,12 +3,20 @@
 # found in the LICENSE file.
 
 protobuf==6.33.4
-grpcio-tools==1.75.1
 grpcio-reflection==1.75.1
 grpcio==1.75.1
 google-cloud-storage
 pyserial
-pylint
-pylint-protobuf
-pip-tools
-setuptools==81.0.0
+docker
+# Runtime dependencies of doloscmd / dolosbattery (replaces installing
+# /dolos/tools/requirements.txt in the runtime image, which downgraded
+# certifi/urllib3/protobuf and pulled dev tools into production).
+PyYAML
+pyftdi
+pyusb
+pexpect
+# Security floors for transitive dependencies (b/593711000, b/593985559,
+# b/593984229, b/594338073).
+certifi>=2026.10.18
+urllib3>=2.8
+pyasn1>=0.6.5

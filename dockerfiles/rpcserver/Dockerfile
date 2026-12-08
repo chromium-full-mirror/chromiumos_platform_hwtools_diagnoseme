@@ -6,11 +6,12 @@ ARG BASE_IMAGE=server-base:latest
 FROM ${BASE_IMAGE} AS base
 
 ######################################################################
-FROM python:3-trixie AS serverbuild
+FROM python:3.14-slim-trixie AS serverbuild
 
-RUN apt-get update --no-install-recommends \
+RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-    python3-build
+    python3-build \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build/server
 
@@ -45,12 +46,12 @@ RUN if [ -z "${EDITION}" ]; then \
 ARG MAUI_UTILS_VERSION=
 ENV MAUI_UTILS_IMAGE=${MAUI_UTILS_VERSION:+maui-utils:}${MAUI_UTILS_VERSION}
 
-RUN apt-mark hold fwupd
-RUN apt-get update && apt-get dist-upgrade -y
+RUN if dpkg -s fwupd >/dev/null 2>&1; then apt-mark hold fwupd; fi \
+    && apt-get update && apt-get dist-upgrade -y && rm -rf /var/lib/apt/lists/*
 
 COPY --from=serverbuild /build/dist/ /install_tmp/
 WORKDIR /install_tmp
-RUN python3 -m pip install *.whl --no-deps --no-index --break-system-packages
+RUN python3 -m pip install --no-cache-dir *.whl --no-deps --no-index --break-system-packages
 WORKDIR /usr/local/server
 RUN rm -rf /install_tmp
 

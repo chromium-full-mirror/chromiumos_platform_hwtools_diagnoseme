@@ -58,17 +58,20 @@ RUN if [ ! -f rtunicpg.tar.bz2 ]; then \
     fi
 
 ####################################################################
-FROM python:3-trixie AS dolostools
+FROM python:3.14-slim-trixie AS dolostools
 
-RUN apt-get update --no-install-recommends \
+RUN apt-get update \
     && apt-get install -y --no-install-recommends \
     git \
-    apt-transport-https
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY dockerfiles/utilities/requirements.txt /tmp/utilities-requirements.txt
+RUN python3 -m pip install --no-cache-dir -r /tmp/utilities-requirements.txt --require-hashes --break-system-packages
 
 WORKDIR /
 # TODO: pin dolos to a commit for reproducible builds
-RUN git clone https://chromium.googlesource.com/chromiumos/platform/dolos
-RUN python3 -m pip install -r /dolos/tools/requirements.txt --require-hashes --break-system-packages
+RUN git clone --depth 1 https://chromium.googlesource.com/chromiumos/platform/dolos
 
 WORKDIR /dolos/tools/doloscmd
 RUN python3 setup.py bdist_wheel
@@ -233,30 +236,29 @@ RUN wget https://storage.googleapis.com/chromeos-localmirror/distfiles/servo_mic
 
 #####################################################################
 # Common runtime shared by every edition.
-FROM python:3-trixie AS base-common
+FROM python:3.14-slim-trixie AS base-common
 
 RUN apt-get update \
     && apt-get dist-upgrade -yq \
-    && apt-get install -yq \
-    python3-docker \
+    && apt-get install -yq --no-install-recommends \
+    ca-certificates \
     usb.ids \
     usbutils \
     libusb-1.0-0 \
     libudev1 \
     udev \
-    libudev-dev
+    libudev-dev \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY dockerfiles/rpcserver/requirements.txt .
-RUN python3 -m pip install -r requirements.txt --require-hashes --break-system-packages && \
-    apt-get remove -y python3-protobuf || true
+RUN python3 -m pip install --no-cache-dir -r requirements.txt --require-hashes --break-system-packages && \
+    rm -f requirements.txt
 
 RUN mkdir /var/log/rpcserver
 RUN mkdir /usr/local/tmp
 RUN mkdir -p /usr/local/server/binfiles
 RUN mkdir -p /usr/local/server/binfiles_shadow
 RUN chmod og+w /var/log
-
-ENV PYTHONPATH=/usr/lib/python3/dist-packages/
 
 WORKDIR /usr/local/server
 EXPOSE 6002
@@ -269,11 +271,10 @@ COPY --from=fwupdater-builder /dolos/fw-updater/target/release/fw-updater /usr/l
 WORKDIR /install_tmp
 COPY --from=dolostools /dolos/tools/doloscmd/dist .
 COPY --from=dolostools /dolos/tools/dolosbattery/dist .
-COPY --from=dolostools /dolos/tools/requirements.txt .
-# PYTHONPATH (set in base-common) exposes debian dist-packages, which pip
-# cannot uninstall; keep it unset while installing (as before editions).
-RUN PYTHONPATH= python3 -m pip install *.whl --no-deps --no-index --break-system-packages
-RUN PYTHONPATH= python3 -m pip install -r requirements.txt --require-hashes --break-system-packages
+# Runtime dependencies of doloscmd / dolosbattery are pinned in
+# dockerfiles/rpcserver/requirements.in (base-common) so /dolos/tools/requirements.txt
+# cannot downgrade runtime packages or install dev tools in production.
+RUN python3 -m pip install --no-cache-dir *.whl --no-deps --no-index --break-system-packages
 WORKDIR /usr/local/server
 RUN rm -rf /install_tmp
 
@@ -281,13 +282,14 @@ RUN rm -rf /install_tmp
 # Tooling shared by both servo editions (servod runs in its own container).
 FROM base-common AS base-servo-common
 
-RUN apt-get update && apt-get install -yq \
-    dfu-util
+RUN apt-get update && apt-get install -yq --no-install-recommends \
+    dfu-util \
+    && rm -rf /var/lib/apt/lists/*
 
 #####################################################################
 FROM base-servo-common AS base-servo-v4p1
 
-RUN apt-get update && apt-get install -yq \
+RUN apt-get update && apt-get install -yq --no-install-recommends \
     dfu-programmer \
     libcurl3t64-gnutls \
     libxmlb2 \
@@ -297,8 +299,9 @@ RUN apt-get update && apt-get install -yq \
 # fwupd 2.0.19 from fwupd-builder (not Debian's fwupd), as on main.
 WORKDIR /install_tmp
 COPY --link --from=fwupd-builder /fwupd_*_amd64.deb .
-RUN apt install -y ./fwupd_*_amd64.deb
-RUN apt-mark hold fwupd
+RUN apt-get install -y --no-install-recommends ./fwupd_*_amd64.deb \
+    && apt-mark hold fwupd \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /usr/local/server
 RUN rm -rf /install_tmp
 
@@ -319,19 +322,21 @@ COPY --from=servo-fw-fetcher /out/servo_micro/ /usr/local/servo_micro/
 # maui-utils container, so only host-side discovery helpers are needed here.
 FROM base-common AS base-maui-common
 
-RUN apt-get update && apt-get install -yq \
-    adb
+RUN apt-get update && apt-get install -yq --no-install-recommends \
+    adb \
+    && rm -rf /var/lib/apt/lists/*
 
 # Docker CLI used to start maui-utils through the host docker socket.
-COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker
 
 #####################################################################
 # Maui v1.1: TI MSPM0 behind an FTDI FT232R bridge.
 FROM base-maui-common AS base-maui-v1.1
 
-RUN apt-get update && apt-get install -yq \
+RUN apt-get update && apt-get install -yq --no-install-recommends \
     libftdi1-2 \
-    libftdi1
+    libftdi1 \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ft232r-builder /build/ft232r_prog-1.25/ft232r_prog /usr/local/bin/ft232r_prog
 
@@ -354,11 +359,9 @@ COPY --from=fwupdater-builder /dolos/fw-updater/target/release/fw-updater /usr/l
 WORKDIR /install_tmp
 COPY --from=dolostools /dolos/tools/doloscmd/dist .
 COPY --from=dolostools /dolos/tools/dolosbattery/dist .
-COPY --from=dolostools /dolos/tools/requirements.txt .
-# PYTHONPATH (set in base-common) exposes debian dist-packages, which pip
-# cannot uninstall; keep it unset while installing (as before editions).
-RUN PYTHONPATH= python3 -m pip install *.whl --no-deps --no-index --break-system-packages
-RUN PYTHONPATH= python3 -m pip install -r requirements.txt --require-hashes --break-system-packages
+# Runtime dependencies of doloscmd / dolosbattery are pinned in
+# dockerfiles/rpcserver/requirements.in (base-common).
+RUN python3 -m pip install --no-cache-dir *.whl --no-deps --no-index --break-system-packages
 WORKDIR /usr/local/server
 RUN rm -rf /install_tmp
 
@@ -366,12 +369,13 @@ RUN rm -rf /install_tmp
 # Development / CQ image containing the tooling of every edition.
 FROM base-servo-dolos AS base-all
 
-RUN apt-get update && apt-get install -yq \
+RUN apt-get update && apt-get install -yq --no-install-recommends \
     adb \
     libftdi1-2 \
-    libftdi1
+    libftdi1 \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ft232r-builder /build/ft232r_prog-1.25/ft232r_prog /usr/local/bin/ft232r_prog
 COPY --from=itecomdbgr-builder /out/itecomdbgr /usr/local/bin/itecomdbgr
 COPY --from=itecomdbgr-builder /out/LICENSE /out/SOURCE /usr/share/doc/itecomdbgr/
-COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker
