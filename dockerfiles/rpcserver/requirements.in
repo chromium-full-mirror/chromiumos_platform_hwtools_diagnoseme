@@ -2,7 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-protobuf==6.33.4
+protobuf==6.33.6
 grpcio-reflection==1.75.1
 grpcio==1.75.1
 google-cloud-storage

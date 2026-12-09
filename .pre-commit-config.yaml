@@ -38,7 +38,7 @@ repos:
       types: [python]
       additional_dependencies:
         - pylint-protobuf==0.22.0
-        - protobuf==6.33.4
+        - protobuf==6.33.6
       args:
         [
           "--load-plugins=pylint_protobuf",
